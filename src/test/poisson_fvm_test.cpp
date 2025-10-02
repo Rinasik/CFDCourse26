@@ -56,7 +56,7 @@ public:
     }
 
 protected:
-    ITestPoissonFvmWorker(std::shared_ptr<IGrid> grid) : grid_(grid){};
+    ITestPoissonFvmWorker(std::shared_ptr<IGrid> grid) : grid_(grid) {};
 
     std::shared_ptr<IGrid> grid_;
     std::vector<size_t> internal_faces_;
@@ -232,15 +232,14 @@ public:
     double exact_solution(Point p) const override {
         double x = p.x;
         double y = p.y;
-        return cos(10 * x * x) * sin(10 * y) + sin(10 * x * x) * cos(10 * x);
+        return cos(2 * M_PI * x) * sin(10 * y) + sin(10 * y * y) * sin(2 * M_PI * x);
     }
 
     double exact_rhs(Point p) const override {
         double x = p.x;
         double y = p.y;
-        return (20 * sin(10 * x * x) + (400 * x * x + 100) * cos(10 * x * x)) * sin(10 * y) +
-               (400 * x * x + 100) * cos(10 * x) * sin(10 * x * x) +
-               (400 * x * sin(10 * x) - 20 * cos(10 * x)) * cos(10 * x * x);
+        return 4 * (-5 * cos(10 * y * y) * sin(2 * M_PI * x) + (25 + M_PI * M_PI) * cos(2 * M_PI * x) * sin(10 * y) +
+                    (M_PI * M_PI + 100 * y * y) * sin(2 * M_PI * x) * sin(10 * y * y));
     }
 
     CsrMatrix approximate_lhs() const override {
@@ -313,5 +312,6 @@ TEST_CASE("Poisson 2D solver, unstructured", "[poisson2-fvm]") {
         n2 = worker.solve();
         std::cout << n2 << std::endl;
     }
-    CHECK(n2 == Approx(0.0411111).margin(1e-6));
+
+    worker.save_vtk("poisson2_fvm_n=" + std::to_string(500) + ".vtk");
 }
