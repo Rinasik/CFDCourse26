@@ -318,12 +318,13 @@ TEST_CASE("Poisson 2D solver, unstructured", "[poisson2-fvm]") {
         std::string grid = test_directory_file("tetragrid/tetragrid_" + std::to_string(n_cells) + ".vtk");
         TestPoissonFvmWorker_2D worker(grid);
         double n2 = 0, n2_another = 0;
+        std::size_t it_count = 0;
         do {
             n2_another = n2;
             n2 = worker.solve();
+            it_count++;
         } while (fabs(n2 - n2_another) >= 1e-6);
 
-        std::cout << worker.grid()->n_cells() << " " << n2 << std::endl;
-        worker.save_vtk("poisson2_fvm_n=" + std::to_string(n_cells) + "_orthogon.vtk");
+        std::cout << worker.grid()->n_cells() << " " << it_count << " " << n2 << std::endl;
     }
 }
