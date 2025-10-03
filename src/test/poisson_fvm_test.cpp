@@ -60,16 +60,21 @@ protected:
 
     std::shared_ptr<IGrid> grid_;
     std::vector<size_t> internal_faces_;
+
     struct DirichletFace {
         size_t iface;
         size_t icell;
         double value;
         Vector outer_normal;
     };
+
+    struct PeriodicFacePair {};
+
     std::vector<DirichletFace> dirichlet_faces_;
+    std::vector<PeriodicFacePair> periodic_pairs_;
     std::vector<double> u_;
 
-    void initialize() {
+    virtual void initialize() {
         // assemble face lists
         for (size_t iface = 0; iface < grid_->n_faces(); ++iface) {
             size_t icell_negative = grid_->tab_face_cell(iface)[0];
