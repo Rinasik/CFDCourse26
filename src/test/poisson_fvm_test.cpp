@@ -219,11 +219,17 @@ namespace {
 // 2D Worker
 /////////////////////////////////////////////////
 
+enum CorrectionType {
+    ROTATION,
+    PROJECTION,
+    BACKPROJECTION
+};
+
 class TestPoissonFvmWorker_2D : public ITestPoissonFvmWorker {
 public:
-    TestPoissonFvmWorker_2D(std::string grid_fn)
+    TestPoissonFvmWorker_2D(std::string grid_fn, enum CorrectionType type = CorrectionType::ROTATION)
         : ITestPoissonFvmWorker(std::make_shared<UnstructuredGrid2D>(UnstructuredGrid2D::vtk_read(grid_fn, true))),
-          ecol_(*grid()), grad_computer_(std::make_shared<LeastSquaresFvmFaceGradient>(*grid(), ecol_)) {
+          ecol_(*grid()), grad_computer_(std::make_shared<LeastSquaresFvmFaceGradient>(*grid(), ecol_)), type_(type) {
         initialize();
         u_.resize(ecol_.size());
         std::fill(u_.begin(), u_.end(), 0.0);
@@ -248,8 +254,23 @@ public:
         for (size_t iface = 0; iface < grid_->n_faces(); ++iface) {
             auto [i, j] = ecol_.tab_face_colloc(iface);
             double area = grid_->face_area(iface);
-            double hij = vector_abs(ecol_.points[i] - ecol_.points[j]);
-            double coef = area / hij;
+            Vector cij = ecol_.points[j] - ecol_.points[i];
+            double hij = vector_abs(cij);
+            double non_orth_coef;
+
+            switch (type_) {
+            case CorrectionType::ROTATION:
+                non_orth_coef = 1;
+                break;
+            case CorrectionType::PROJECTION:
+                non_orth_coef = dot_product(cij, grid_->face_normal(iface)) / vector_abs(cij);
+                break;
+            case CorrectionType::BACKPROJECTION:
+                non_orth_coef = vector_abs(cij) / dot_product(cij, grid_->face_normal(iface));
+                break;
+            };
+
+            double coef = non_orth_coef * area / hij;
 
             mat.add_value(i, i, coef);
             mat.add_value(i, j, -coef);
@@ -275,7 +296,23 @@ public:
             double area = grid_->face_area(iface);
             Vector cij = ecol_.points[j] - ecol_.points[i];
             double hij = vector_abs(cij);
-            Vector a = grid_->face_normal(iface) - cij / hij;
+
+            Vector correction_vector;
+
+            switch (type_) {
+            case CorrectionType::ROTATION:
+                correction_vector = cij / hij;
+                break;
+            case CorrectionType::PROJECTION:
+                correction_vector =
+                    dot_product(cij, grid_->face_normal(iface)) / vector_abs(cij) / vector_abs(cij) * cij;
+                break;
+            case CorrectionType::BACKPROJECTION:
+                correction_vector = cij / dot_product(cij, grid_->face_normal(iface));
+                break;
+            };
+
+            Vector a = grid_->face_normal(iface) - correction_vector;
             double val = dot_product(gradu[iface], a) * area;
 
             rhs[i] += val;
@@ -299,7 +336,8 @@ public:
 private:
     FvmExtendedCollocations ecol_;
     std::shared_ptr<IFvmFaceGradient> grad_computer_;
-};
+    enum CorrectionType type_;
+}; // namespace
 
 } // namespace
 
@@ -316,14 +354,14 @@ TEST_CASE("Poisson 2D solver, unstructured", "[poisson2-fvm]") {
          }) {
 
         std::string grid = test_directory_file("tetragrid/tetragrid_" + std::to_string(n_cells) + ".vtk");
-        TestPoissonFvmWorker_2D worker(grid);
-        double n2 = 0, n2_another = 0;
+        TestPoissonFvmWorker_2D worker(grid, CorrectionType::BACKPROJECTION);
+        double n2 = 0, n2_prev = 0;
         std::size_t it_count = 0;
         do {
-            n2_another = n2;
+            n2_prev = n2;
             n2 = worker.solve();
             it_count++;
-        } while (fabs(n2 - n2_another) >= 1e-6);
+        } while (fabs(n2 - n2_prev) >= 1e-6);
 
         std::cout << worker.grid()->n_cells() << " " << it_count << " " << n2 << std::endl;
     }
