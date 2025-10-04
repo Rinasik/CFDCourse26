@@ -68,7 +68,10 @@ protected:
         Vector outer_normal;
     };
 
-    struct PeriodicFacePair {};
+    struct PeriodicFacePair {
+        std::pair<size_t, size_t> ifaces;
+        std::pair<size_t, size_t> icollocs;
+    };
 
     std::vector<DirichletFace> dirichlet_faces_;
     std::vector<PeriodicFacePair> periodic_pairs_;
@@ -240,6 +243,69 @@ public:
         std::fill(u_.begin(), u_.end(), 0.0);
     }
 
+    void initialize() override {
+        for (size_t iface = 0; iface < grid_->n_faces(); ++iface) {
+            size_t icell_negative = grid_->tab_face_cell(iface)[0];
+            size_t icell_positive = grid_->tab_face_cell(iface)[1];
+            if (icell_positive != INVALID_INDEX && icell_negative != INVALID_INDEX) {
+                // internal faces list
+                internal_faces_.push_back(iface);
+            } else {
+                // boundary faces list
+                std::pair<size_t, int> cell_index = icell_positive == INVALID_INDEX
+                                                        ? std::pair<size_t, int>(icell_negative, -1)
+                                                        : std::pair<size_t, int>(icell_positive, 1);
+
+                double face_x = grid_->face_center(iface).x;
+                bool is_periodic = std::abs(face_x) < std::numeric_limits<double>::epsilon() ||
+                                   std::abs(grid_->face_center(iface).x - 1.0) < std::numeric_limits<double>::epsilon();
+
+                if (is_periodic) {
+                    if (std::any_of(periodic_pairs_.begin(), periodic_pairs_.end(),
+                                    [&iface](const PeriodicFacePair& pair) {
+                                        return pair.ifaces.first == iface || pair.ifaces.second == iface;
+                                    })) {
+                        continue;
+                    }
+
+                    double face_y = grid_->face_center(iface).y;
+
+                    size_t opposite_face;
+
+                    for (auto&& face_i : grid_->boundary_faces()) {
+                        auto center = grid_->face_center(face_i);
+
+                        bool is_opposite =
+                            (std::abs(std::abs(center.x - face_x) - 1) < std::numeric_limits<double>::epsilon()) &&
+                            (std::abs(center.y - face_y) < std::numeric_limits<double>::epsilon());
+
+                        if (is_opposite) {
+                            opposite_face = face_i;
+                            break;
+                        }
+                    }
+
+                    PeriodicFacePair periodic_face;
+
+                    periodic_face.ifaces = std::pair<size_t, size_t>(iface, opposite_face);
+                    periodic_face.icollocs =
+                        std::pair<size_t, size_t>(ecol_.boundary_colloc(iface ), ecol_.boundary_colloc(opposite_face));
+
+                    periodic_pairs_.push_back(periodic_face);
+                } else {
+                    DirichletFace dir_face;
+                    dir_face.iface = iface;
+                    dir_face.value = exact_solution(grid_->face_center(iface));
+
+                    dir_face.icell = cell_index.first;
+                    dir_face.outer_normal = cell_index.second * grid_->face_normal(cell_index.first);
+
+                    dirichlet_faces_.push_back(dir_face);
+                }
+            }
+        }
+    }
+
     double exact_solution(Point p) const override {
         double x = p.x;
         double y = p.y;
@@ -288,6 +354,22 @@ public:
             mat.set_unit_row(icolloc);
         }
 
+        // periodic faces
+        for (const PeriodicFacePair& periodic : periodic_pairs_) {
+            auto [i, j] = periodic.icollocs;
+
+            for (size_t k = 0; k < ecol_.size(); ++k) {
+                mat.add_value(j, k, mat.value(i, k));
+                mat.set_value(i, k, 0);
+            }
+
+            mat.add_value(j, j, mat.value(j, i));
+            mat.set_value(j, i, 0);
+
+            mat.set_value(i, i, 1);
+            mat.set_value(i, j, -1);
+        }
+
         return mat.to_csr();
     }
 
@@ -333,6 +415,13 @@ public:
         for (const DirichletFace& dir : dirichlet_faces_) {
             size_t icolloc = ecol_.boundary_colloc(dir.iface);
             rhs[icolloc] = dir.value;
+        }
+
+        // periodic faces
+        for (const PeriodicFacePair& periodic : periodic_pairs_) {
+            auto [i, j] = periodic.icollocs;
+            rhs[j] += rhs[i];
+            rhs[i] = 0;
         }
 
         return rhs;
