@@ -413,8 +413,17 @@ public:
     }
 
     double face_lambda(size_t iface) const {
+        auto [x, y, z] = grid_->face_center(iface);
         auto [i, j] = ecol_.tab_face_colloc(iface);
-        return 2.0 * (lambda_[i] * lambda_[j]) / (lambda_[i] + lambda_[j]);
+
+        double lambda = 2.0 * (lambda_[i] * lambda_[j]) / (lambda_[i] + lambda_[j]);
+
+        if (fabs(x - r0_) < std::numeric_limits<double>::epsilon()) {
+            auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
+            lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
+        }
+
+        return lambda;
     }
 
 private:
@@ -432,5 +441,5 @@ TEST_CASE("Poisson radial solver 1D", "[poisson1-fvm-radial]") {
     TestPoissonFvmWorker_Radial1D worker(0.05, 10, n_cells);
     double n2 = worker.solve();
     std::cout << n_cells << " " << n2 << std::endl;
-    CHECK(n2 == Approx(0.0162519).margin(1e-6));
+    CHECK(n2 == Approx(0.001832).margin(1e-6));
 }
