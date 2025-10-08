@@ -56,7 +56,7 @@ public:
     }
 
 protected:
-    ITestPoissonFvmWorker(std::shared_ptr<IGrid> grid) : grid_(grid){};
+    ITestPoissonFvmWorker(std::shared_ptr<IGrid> grid) : grid_(grid) {};
 
     std::shared_ptr<IGrid> grid_;
     std::vector<size_t> internal_faces_;
@@ -414,7 +414,7 @@ public:
 
     double face_lambda(size_t iface) const {
         auto [i, j] = ecol_.tab_face_colloc(iface);
-        return (lambda_[i] + lambda_[j]) / 2.0;
+        return 2.0 * (lambda_[i] * lambda_[j]) / (lambda_[i] + lambda_[j]);
     }
 
 private:
@@ -432,5 +432,5 @@ TEST_CASE("Poisson radial solver 1D", "[poisson1-fvm-radial]") {
     TestPoissonFvmWorker_Radial1D worker(0.05, 10, n_cells);
     double n2 = worker.solve();
     std::cout << n_cells << " " << n2 << std::endl;
-    CHECK(n2 == Approx(0.0252116).margin(1e-6));
+    CHECK(n2 == Approx(0.0162519).margin(1e-6));
 }
