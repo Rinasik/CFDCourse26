@@ -383,10 +383,12 @@ public:
                         (lambda_[i] * vector_abs(ecol_.points[i] - face_center) +
                          lambda_[j] * vector_abs(ecol_.points[j] - face_center));
 
-        if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
-            auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
-            lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
-        }
+        // double lambda = (lambda_[i] + lambda_[j]) / 2;
+
+        // if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
+        //     auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
+        //     lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
+        // }
 
         return lambda;
     }
@@ -582,9 +584,11 @@ TEST_CASE("Poisson radial solver 2D", "[poisson2-fvm-radial]") {
                                              0.05, 10);
 
         double n2;
-        for (size_t i = 0; i < 10; ++i) {
+        double n2_prev = 0;
+        do {
+            n2_prev = n2;
             n2 = worker.solve();
-        }
+        } while (fabs(n2 - n2_prev) < std::numeric_limits<double>::epsilon());
 
         std::cout << worker.grid()->n_cells() << " " << n2 << std::endl;
 
