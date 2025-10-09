@@ -437,9 +437,18 @@ private:
 TEST_CASE("Poisson radial solver 1D", "[poisson1-fvm-radial]") {
     std::cout << std::endl << "--- [poisson1-fvm-radial] --- " << std::endl;
 
-    size_t n_cells = 10;
-    TestPoissonFvmWorker_Radial1D worker(0.05, 10, n_cells);
-    double n2 = worker.solve();
-    std::cout << n_cells << " " << n2 << std::endl;
-    CHECK(n2 == Approx(0.001832).margin(1e-6));
+    std::map<size_t, double> norm2_for_compare{
+        {10, 0.001832},
+    };
+
+    for (size_t n_cells : {10, 20, 50, 100, 200, 500, 1000}) {
+        TestPoissonFvmWorker_Radial1D worker(0.05, 10, n_cells);
+        double n2 = worker.solve();
+        std::cout << n_cells << " " << n2 << std::endl;
+
+        auto found = norm2_for_compare.find(n_cells);
+        if (found != norm2_for_compare.end()) {
+            CHECK(n2 == Approx(0.001832).margin(1e-6));
+        }
+    }
 }
