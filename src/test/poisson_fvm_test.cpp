@@ -331,47 +331,10 @@ public:
 };
 
 /////////////////////////////////////////////////
-// Radial1D Worker
+// Radial Worker
 /////////////////////////////////////////////////
-
-class TestPoissonFvmWorker_Radial1D : public ITestPoissonFvmWorker {
+class TestPoissonFvmWorker_Radial : public ITestPoissonFvmWorker {
 public:
-    TestPoissonFvmWorker_Radial1D(double r0, double lambda0, size_t n_cells)
-        : ITestPoissonFvmWorker(std::make_shared<RadialGrid1D>(r0, 1.0 + r0, n_cells)), ecol_(*grid()), r0_(r0) {
-
-        // lambda
-        lambda_.resize(ecol_.size());
-        for (size_t i = 0; i < ecol_.size(); ++i) {
-            lambda_[i] = (ecol_.points[i].x < r0 + 0.5) ? lambda0 : 1.0;
-        }
-
-        // solution vector
-        u_.resize(ecol_.size());
-        std::fill(u_.begin(), u_.end(), 0.0);
-
-        // initialize
-        initialize();
-    }
-    double exact_solution(Point p) const override {
-        const double r = p.x;
-        const double r0 = r0_;
-        const double r1 = r0_ + 1.0;
-        const double rk = r0_ + 0.5;
-        const double k0 = lambda_.front();
-        const double k1 = lambda_.back();
-        const double a = 1.0;
-        const double b = 0.0;
-        const double B = std::log(rk / r0) / k0 + std::log(r1 / rk) / k1;
-        if (r < rk) {
-            return a + (b - a) / (B * k0) * std::log(r / r0);
-        } else {
-            return b + (b - a) / (B * k1) * std::log(r / r1);
-        }
-    }
-    double exact_rhs(Point) const override {
-        return 0;
-    }
-
     CsrMatrix approximate_lhs() const override {
         LodMatrix mat(ecol_.size());
         // internal
@@ -412,13 +375,14 @@ public:
         return rhs;
     }
 
-    double face_lambda(size_t iface) const {
-        auto [x, y, z] = grid_->face_center(iface);
+    virtual double face_lambda(size_t iface) const {
+        auto face_center = grid_->face_center(iface);
         auto [i, j] = ecol_.tab_face_colloc(iface);
 
+        // Среднее гармоническое
         double lambda = 2.0 * (lambda_[i] * lambda_[j]) / (lambda_[i] + lambda_[j]);
 
-        if (fabs(x - r0_) < std::numeric_limits<double>::epsilon()) {
+        if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
             auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
             lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
         }
@@ -426,10 +390,136 @@ public:
         return lambda;
     }
 
-private:
+protected:
+    TestPoissonFvmWorker_Radial(std::shared_ptr<IGrid> igrid, double r0)
+        : ITestPoissonFvmWorker(igrid), ecol_(*grid()), r0_(r0) {};
+
     FvmExtendedCollocations ecol_;
     const double r0_;
     std::vector<double> lambda_;
+};
+
+/////////////////////////////////////////////////
+// Radial1D Worker
+/////////////////////////////////////////////////
+class TestPoissonFvmWorker_Radial1D : public TestPoissonFvmWorker_Radial {
+public:
+    TestPoissonFvmWorker_Radial1D(double r0, double lambda0, size_t n_cells)
+        : TestPoissonFvmWorker_Radial(std::make_shared<RadialGrid1D>(r0, 1.0 + r0, n_cells), r0) {
+
+        // lambda
+        lambda_.resize(ecol_.size());
+        for (size_t i = 0; i < ecol_.size(); ++i) {
+            lambda_[i] = (ecol_.points[i].x < r0 + 0.5) ? lambda0 : 1.0;
+        }
+
+        // solution vector
+        u_.resize(ecol_.size());
+        std::fill(u_.begin(), u_.end(), 0.0);
+
+        // initialize
+        initialize();
+    }
+
+    double exact_solution(Point p) const override {
+        const double r = p.x;
+        const double r0 = r0_;
+        const double r1 = r0_ + 1.0;
+        const double rk = r0_ + 0.5;
+        const double k0 = lambda_.front();
+        const double k1 = lambda_.back();
+        const double a = 1.0;
+        const double b = 0.0;
+        const double B = std::log(rk / r0) / k0 + std::log(r1 / rk) / k1;
+        if (r < rk) {
+            return a + (b - a) / (B * k0) * std::log(r / r0);
+        } else {
+            return b + (b - a) / (B * k1) * std::log(r / r1);
+        }
+    }
+    double exact_rhs(Point) const override {
+        return 0;
+    }
+};
+
+/////////////////////////////////////////////////
+// Radial2D Worker
+/////////////////////////////////////////////////
+class TestPoissonFvmWorker_Radial2D : public TestPoissonFvmWorker_Radial {
+public:
+    TestPoissonFvmWorker_Radial2D(std::string grid_fn, double r0, double lambda0)
+        : TestPoissonFvmWorker_Radial(std::make_shared<UnstructuredGrid2D>(UnstructuredGrid2D::vtk_read(grid_fn, true)),
+                                      r0),
+          grad_computer_(std::make_shared<LeastSquaresFvmFaceGradient>(*grid(), ecol_)) {
+
+        // lambda
+        lambda_.resize(ecol_.size());
+        for (size_t i = 0; i < ecol_.size(); ++i) {
+            lambda_[i] = (vector_abs(ecol_.points[i]) < r0 + 0.5) ? lambda0 : 1.0;
+        }
+
+        // solution vector
+        u_.resize(ecol_.size());
+        std::fill(u_.begin(), u_.end(), 0.0);
+
+        // initialize
+        initialize();
+    }
+
+    double exact_solution(Point p) const override {
+        const double r = vector_abs(p);
+        const double r0 = r0_;
+        const double r1 = r0_ + 1.0;
+        const double rk = r0_ + 0.5;
+        const double k0 = lambda_.front();
+        const double k1 = lambda_.back();
+        const double a = 1.0;
+        const double b = 0.0;
+        const double B = std::log(rk / r0) / k0 + std::log(r1 / rk) / k1;
+        if (r < rk) {
+            return a + (b - a) / (B * k0) * std::log(r / r0);
+        } else {
+            return b + (b - a) / (B * k1) * std::log(r / r1);
+        }
+    }
+
+    double exact_rhs(Point) const override {
+        return 0;
+    }
+
+    std::vector<double> approximate_rhs() const override {
+        std::vector<double> rhs(ecol_.size(), 0.0);
+
+        // non-orhtogonality
+        std::vector<Vector> gradu = grad_computer_->compute(u_);
+        for (size_t iface = 0; iface < grid_->n_faces(); ++iface) {
+            auto [i, j] = ecol_.tab_face_colloc(iface);
+            double area = grid_->face_area(iface);
+            Vector cij = ecol_.points[j] - ecol_.points[i];
+            double hij = vector_abs(cij);
+            Vector a = grid_->face_normal(iface) - cij / hij;
+            double val = dot_product(gradu[iface], a) * area;
+
+            rhs[i] += val;
+            rhs[j] -= val;
+        }
+        // internal
+        for (size_t icell = 0; icell < grid_->n_cells(); ++icell) {
+            double value = exact_rhs(grid_->cell_center(icell));
+            double volume = grid_->cell_volume(icell);
+            rhs[icell] += value * volume;
+        }
+        // dirichlet faces
+        for (const DirichletFace& dir : dirichlet_faces_) {
+            size_t icolloc = ecol_.boundary_colloc(dir.iface);
+            rhs[icolloc] = dir.value;
+        }
+
+        return rhs;
+    }
+
+private:
+    std::shared_ptr<IFvmFaceGradient> grad_computer_;
 };
 
 } // namespace
@@ -448,7 +538,30 @@ TEST_CASE("Poisson radial solver 1D", "[poisson1-fvm-radial]") {
 
         auto found = norm2_for_compare.find(n_cells);
         if (found != norm2_for_compare.end()) {
-            CHECK(n2 == Approx(0.001832).margin(1e-6));
+            CHECK(n2 == Approx(found->second).margin(1e-6));
+        }
+    }
+}
+
+TEST_CASE("Poisson radial solver 2D", "[poisson2-fvm-radial]") {
+    std::cout << std::endl << "--- [poisson2-fvm-radial] --- " << std::endl;
+
+    std::map<size_t, double> norm2_for_compare{};
+
+    for (size_t n_cells : {400, 2500, 10000, 40000, 250000}) {
+        TestPoissonFvmWorker_Radial2D worker(test_directory_file("radial/radial_" + std::to_string(n_cells) + ".vtk"),
+                                             0.05, 10);
+
+        double n2;
+        for (size_t i = 0; i < 10; ++i) {
+            n2 = worker.solve();
+        }
+
+        std::cout << worker.grid()->n_cells() << " " << n2 << std::endl;
+
+        auto found = norm2_for_compare.find(n_cells);
+        if (found != norm2_for_compare.end()) {
+            CHECK(n2 == Approx(found->second).margin(1e-6));
         }
     }
 }
