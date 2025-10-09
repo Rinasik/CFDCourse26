@@ -335,6 +335,53 @@ public:
 /////////////////////////////////////////////////
 class TestPoissonFvmWorker_Radial : public ITestPoissonFvmWorker {
 public:
+    virtual double face_lambda(size_t iface) const {
+        auto face_center = grid_->face_center(iface);
+        auto [i, j] = ecol_.tab_face_colloc(iface);
+
+        double lambda = vector_abs(ecol_.points[i] - ecol_.points[j]) * (lambda_[i] * lambda_[j]) /
+                        (lambda_[i] * vector_abs(ecol_.points[i] - face_center) +
+                         lambda_[j] * vector_abs(ecol_.points[j] - face_center));
+
+        if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
+            auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
+            lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
+        }
+
+        return lambda;
+    }
+
+protected:
+    TestPoissonFvmWorker_Radial(std::shared_ptr<IGrid> igrid, double r0)
+        : ITestPoissonFvmWorker(igrid), ecol_(*grid()), r0_(r0) {};
+
+    FvmExtendedCollocations ecol_;
+    const double r0_;
+    std::vector<double> lambda_;
+};
+
+/////////////////////////////////////////////////
+// Radial1D Worker
+/////////////////////////////////////////////////
+class TestPoissonFvmWorker_Radial1D : public TestPoissonFvmWorker_Radial {
+public:
+    TestPoissonFvmWorker_Radial1D(double r0, double lambda0, size_t n_cells)
+        : TestPoissonFvmWorker_Radial(std::make_shared<RadialGrid1D>(r0, 1.0 + r0, n_cells), r0) {
+
+        // lambda
+        lambda_.resize(ecol_.size());
+        for (size_t i = 0; i < ecol_.size(); ++i) {
+            lambda_[i] = (ecol_.points[i].x < r0 + 0.5) ? lambda0 : 1.0;
+        }
+
+        // solution vector
+        u_.resize(ecol_.size());
+        std::fill(u_.begin(), u_.end(), 0.0);
+
+        // initialize
+        initialize();
+    }
+
     CsrMatrix approximate_lhs() const override {
         LodMatrix mat(ecol_.size());
         // internal
@@ -373,55 +420,6 @@ public:
         }
 
         return rhs;
-    }
-
-    virtual double face_lambda(size_t iface) const {
-        auto face_center = grid_->face_center(iface);
-        auto [i, j] = ecol_.tab_face_colloc(iface);
-
-        double lambda = vector_abs(ecol_.points[i] - ecol_.points[j]) * (lambda_[i] * lambda_[j]) /
-                        (lambda_[i] * vector_abs(ecol_.points[i] - face_center) +
-                         lambda_[j] * vector_abs(ecol_.points[j] - face_center));
-
-        // double lambda = (lambda_[i] + lambda_[j]) / 2;
-
-        // if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
-        //     auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
-        //     lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
-        // }
-
-        return lambda;
-    }
-
-protected:
-    TestPoissonFvmWorker_Radial(std::shared_ptr<IGrid> igrid, double r0)
-        : ITestPoissonFvmWorker(igrid), ecol_(*grid()), r0_(r0) {};
-
-    FvmExtendedCollocations ecol_;
-    const double r0_;
-    std::vector<double> lambda_;
-};
-
-/////////////////////////////////////////////////
-// Radial1D Worker
-/////////////////////////////////////////////////
-class TestPoissonFvmWorker_Radial1D : public TestPoissonFvmWorker_Radial {
-public:
-    TestPoissonFvmWorker_Radial1D(double r0, double lambda0, size_t n_cells)
-        : TestPoissonFvmWorker_Radial(std::make_shared<RadialGrid1D>(r0, 1.0 + r0, n_cells), r0) {
-
-        // lambda
-        lambda_.resize(ecol_.size());
-        for (size_t i = 0; i < ecol_.size(); ++i) {
-            lambda_[i] = (ecol_.points[i].x < r0 + 0.5) ? lambda0 : 1.0;
-        }
-
-        // solution vector
-        u_.resize(ecol_.size());
-        std::fill(u_.begin(), u_.end(), 0.0);
-
-        // initialize
-        initialize();
     }
 
     double exact_solution(Point p) const override {
@@ -529,7 +527,7 @@ public:
             auto orth_vector = cij / dot_product(cij, grid_->face_normal(iface));
             Vector a = grid_->face_normal(iface) - orth_vector;
 
-            double val = dot_product(gradu[iface], a) * area;
+            double val = face_lambda(iface) * dot_product(gradu[iface], a) * area;
 
             rhs[i] += val;
             rhs[j] -= val;
@@ -585,6 +583,7 @@ TEST_CASE("Poisson radial solver 2D", "[poisson2-fvm-radial]") {
 
         double n2;
         double n2_prev = 0;
+
         do {
             n2_prev = n2;
             n2 = worker.solve();
