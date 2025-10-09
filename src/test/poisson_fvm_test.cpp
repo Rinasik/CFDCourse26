@@ -379,8 +379,9 @@ public:
         auto face_center = grid_->face_center(iface);
         auto [i, j] = ecol_.tab_face_colloc(iface);
 
-        // Среднее гармоническое
-        double lambda = 2.0 * (lambda_[i] * lambda_[j]) / (lambda_[i] + lambda_[j]);
+        double lambda = vector_abs(ecol_.points[i] - ecol_.points[j]) * (lambda_[i] * lambda_[j]) /
+                        (lambda_[i] * vector_abs(ecol_.points[i] - face_center) +
+                         lambda_[j] * vector_abs(ecol_.points[j] - face_center));
 
         if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
             auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
@@ -487,6 +488,33 @@ public:
         return 0;
     }
 
+    CsrMatrix approximate_lhs() const override {
+        LodMatrix mat(ecol_.size());
+        // internal
+        for (size_t iface = 0; iface < grid_->n_faces(); ++iface) {
+            auto [i, j] = ecol_.tab_face_colloc(iface);
+            double area = grid_->face_area(iface);
+            double hij = vector_abs(ecol_.points[i] - ecol_.points[j]);
+            Vector cij = ecol_.points[j] - ecol_.points[i];
+
+            auto non_orth_coef = vector_abs(cij) / dot_product(cij, grid_->face_normal(iface));
+
+            double coef = face_lambda(iface) * non_orth_coef * area / hij;
+
+            mat.add_value(i, i, coef);
+            mat.add_value(i, j, -coef);
+            mat.add_value(j, j, coef);
+            mat.add_value(j, i, -coef);
+        }
+        // dirichlet faces
+        for (auto& dir : dirichlet_faces_) {
+            size_t icolloc = ecol_.boundary_colloc(dir.iface);
+            mat.set_unit_row(icolloc);
+        }
+
+        return mat.to_csr();
+    }
+
     std::vector<double> approximate_rhs() const override {
         std::vector<double> rhs(ecol_.size(), 0.0);
 
@@ -496,8 +524,9 @@ public:
             auto [i, j] = ecol_.tab_face_colloc(iface);
             double area = grid_->face_area(iface);
             Vector cij = ecol_.points[j] - ecol_.points[i];
-            double hij = vector_abs(cij);
-            Vector a = grid_->face_normal(iface) - cij / hij;
+            auto orth_vector = cij / dot_product(cij, grid_->face_normal(iface));
+            Vector a = grid_->face_normal(iface) - orth_vector;
+
             double val = dot_product(gradu[iface], a) * area;
 
             rhs[i] += val;
