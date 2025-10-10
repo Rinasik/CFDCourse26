@@ -330,11 +330,62 @@ public:
     }
 };
 
+class SphericalGrid1D : public Grid1D {
+    SphericalGrid1D(double r0, double r1, size_t n_cells) : Grid1D(r0, r1, n_cells) {}
+
+    double face_area(size_t iface) const override {
+        return 2 * M_PI * vector_abs(face_center(iface)) * Grid1D::face_area(iface);
+    }
+    double cell_volume(size_t icell) const override {
+        return 2 * M_PI * vector_abs(cell_center(icell)) * Grid1D::cell_volume(icell);
+    }
+};
+
 /////////////////////////////////////////////////
 // Radial Worker
 /////////////////////////////////////////////////
 class TestPoissonFvmWorker_Radial : public ITestPoissonFvmWorker {
 public:
+    CsrMatrix approximate_lhs() const override {
+        LodMatrix mat(ecol_.size());
+        // internal
+        for (size_t iface = 0; iface < grid_->n_faces(); ++iface) {
+            auto [i, j] = ecol_.tab_face_colloc(iface);
+            double area = grid_->face_area(iface);
+            double hij = vector_abs(ecol_.points[i] - ecol_.points[j]);
+            double coef = face_lambda(iface) * area / hij;
+
+            mat.add_value(i, i, coef);
+            mat.add_value(i, j, -coef);
+            mat.add_value(j, j, coef);
+            mat.add_value(j, i, -coef);
+        }
+        // dirichlet faces
+        for (auto& dir : dirichlet_faces_) {
+            size_t icolloc = ecol_.boundary_colloc(dir.iface);
+            mat.set_unit_row(icolloc);
+        }
+
+        return mat.to_csr();
+    }
+
+    std::vector<double> approximate_rhs() const override {
+        std::vector<double> rhs(ecol_.size(), 0.0);
+        // internal
+        for (size_t icell = 0; icell < grid_->n_cells(); ++icell) {
+            double value = exact_rhs(grid_->cell_center(icell));
+            double volume = grid_->cell_volume(icell);
+            rhs[icell] += value * volume;
+        }
+        // dirichlet faces
+        for (const DirichletFace& dir : dirichlet_faces_) {
+            size_t icolloc = ecol_.boundary_colloc(dir.iface);
+            rhs[icolloc] = dir.value;
+        }
+
+        return rhs;
+    }
+
     virtual double face_lambda(size_t iface) const {
         auto face_center = grid_->face_center(iface);
         auto [i, j] = ecol_.tab_face_colloc(iface);
@@ -380,46 +431,6 @@ public:
 
         // initialize
         initialize();
-    }
-
-    CsrMatrix approximate_lhs() const override {
-        LodMatrix mat(ecol_.size());
-        // internal
-        for (size_t iface = 0; iface < grid_->n_faces(); ++iface) {
-            auto [i, j] = ecol_.tab_face_colloc(iface);
-            double area = grid_->face_area(iface);
-            double hij = vector_abs(ecol_.points[i] - ecol_.points[j]);
-            double coef = face_lambda(iface) * area / hij;
-
-            mat.add_value(i, i, coef);
-            mat.add_value(i, j, -coef);
-            mat.add_value(j, j, coef);
-            mat.add_value(j, i, -coef);
-        }
-        // dirichlet faces
-        for (auto& dir : dirichlet_faces_) {
-            size_t icolloc = ecol_.boundary_colloc(dir.iface);
-            mat.set_unit_row(icolloc);
-        }
-
-        return mat.to_csr();
-    }
-
-    std::vector<double> approximate_rhs() const override {
-        std::vector<double> rhs(ecol_.size(), 0.0);
-        // internal
-        for (size_t icell = 0; icell < grid_->n_cells(); ++icell) {
-            double value = exact_rhs(grid_->cell_center(icell));
-            double volume = grid_->cell_volume(icell);
-            rhs[icell] += value * volume;
-        }
-        // dirichlet faces
-        for (const DirichletFace& dir : dirichlet_faces_) {
-            size_t icolloc = ecol_.boundary_colloc(dir.iface);
-            rhs[icolloc] = dir.value;
-        }
-
-        return rhs;
     }
 
     double exact_solution(Point p) const override {
@@ -524,6 +535,7 @@ public:
             auto [i, j] = ecol_.tab_face_colloc(iface);
             double area = grid_->face_area(iface);
             Vector cij = ecol_.points[j] - ecol_.points[i];
+
             auto orth_vector = cij / dot_product(cij, grid_->face_normal(iface));
             Vector a = grid_->face_normal(iface) - orth_vector;
 
@@ -581,13 +593,13 @@ TEST_CASE("Poisson radial solver 2D", "[poisson2-fvm-radial]") {
         TestPoissonFvmWorker_Radial2D worker(test_directory_file("radial/radial_" + std::to_string(n_cells) + ".vtk"),
                                              0.05, 10);
 
-        double n2;
+        double n2 = 0;
         double n2_prev = 0;
 
         do {
             n2_prev = n2;
             n2 = worker.solve();
-        } while (fabs(n2 - n2_prev) < std::numeric_limits<double>::epsilon());
+        } while (fabs(n2 - n2_prev) >= 1e-6);
 
         std::cout << worker.grid()->n_cells() << " " << n2 << std::endl;
 
