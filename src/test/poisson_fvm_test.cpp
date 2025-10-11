@@ -342,9 +342,9 @@ class SphericalGrid1D : public Grid1D {
 };
 
 /////////////////////////////////////////////////
-// Radial Worker
+// Symmetric Worker
 /////////////////////////////////////////////////
-class TestPoissonFvmWorker_Radial : public ITestPoissonFvmWorker {
+class TestPoissonFvmWorker_Symmetric : public ITestPoissonFvmWorker {
 public:
     CsrMatrix approximate_lhs() const override {
         LodMatrix mat(ecol_.size());
@@ -403,7 +403,7 @@ public:
     }
 
 protected:
-    TestPoissonFvmWorker_Radial(std::shared_ptr<IGrid> igrid, double r0)
+    TestPoissonFvmWorker_Symmetric(std::shared_ptr<IGrid> igrid, double r0)
         : ITestPoissonFvmWorker(igrid), ecol_(*grid()), r0_(r0) {};
 
     FvmExtendedCollocations ecol_;
@@ -414,10 +414,10 @@ protected:
 /////////////////////////////////////////////////
 // Radial1D Worker
 /////////////////////////////////////////////////
-class TestPoissonFvmWorker_Radial1D : public TestPoissonFvmWorker_Radial {
+class TestPoissonFvmWorker_Radial1D : public TestPoissonFvmWorker_Symmetric {
 public:
     TestPoissonFvmWorker_Radial1D(double r0, double lambda0, size_t n_cells)
-        : TestPoissonFvmWorker_Radial(std::make_shared<RadialGrid1D>(r0, 1.0 + r0, n_cells), r0) {
+        : TestPoissonFvmWorker_Symmetric(std::make_shared<RadialGrid1D>(r0, 1.0 + r0, n_cells), r0) {
 
         // lambda
         lambda_.resize(ecol_.size());
@@ -457,11 +457,11 @@ public:
 /////////////////////////////////////////////////
 // Radial2D Worker
 /////////////////////////////////////////////////
-class TestPoissonFvmWorker_Radial2D : public TestPoissonFvmWorker_Radial {
+class TestPoissonFvmWorker_Radial2D : public TestPoissonFvmWorker_Symmetric {
 public:
     TestPoissonFvmWorker_Radial2D(std::string grid_fn, double r0, double lambda0)
-        : TestPoissonFvmWorker_Radial(std::make_shared<UnstructuredGrid2D>(UnstructuredGrid2D::vtk_read(grid_fn, true)),
-                                      r0),
+        : TestPoissonFvmWorker_Symmetric(
+              std::make_shared<UnstructuredGrid2D>(UnstructuredGrid2D::vtk_read(grid_fn, true)), r0),
           grad_computer_(std::make_shared<LeastSquaresFvmFaceGradient>(*grid(), ecol_)) {
 
         // lambda
@@ -561,6 +561,49 @@ public:
 
 private:
     std::shared_ptr<IFvmFaceGradient> grad_computer_;
+};
+
+/////////////////////////////////////////////////
+// Spherical2D Worker
+/////////////////////////////////////////////////
+class TestPoissonFvmWorker_Spherical2D : public TestPoissonFvmWorker_Symmetric {
+public:
+    TestPoissonFvmWorker_Spherical2D(double r0, double lambda0, size_t n_cells)
+        : TestPoissonFvmWorker_Symmetric(std::make_shared<SphericalGrid1D>(r0, 1.0 + r0, n_cells), r0) {
+
+        // lambda
+        lambda_.resize(ecol_.size());
+        for (size_t i = 0; i < ecol_.size(); ++i) {
+            lambda_[i] = (ecol_.points[i].x < r0 + 0.5) ? lambda0 : 1.0;
+        }
+
+        // solution vector
+        u_.resize(ecol_.size());
+        std::fill(u_.begin(), u_.end(), 0.0);
+
+        // initialize
+        initialize();
+    }
+
+    double exact_solution(Point p) const override {
+        const double r = p.x;
+        const double r0 = r0_;
+        const double r1 = r0_ + 1.0;
+        const double rk = r0_ + 0.5;
+        const double k0 = lambda_.front();
+        const double k1 = lambda_.back();
+        const double a = 1.0;
+        const double b = 0.0;
+        const double B = std::log(rk / r0) / k0 + std::log(r1 / rk) / k1;
+        if (r < rk) {
+            return a + (b - a) / (B * k0) * std::log(r / r0);
+        } else {
+            return b + (b - a) / (B * k1) * std::log(r / r1);
+        }
+    }
+    double exact_rhs(Point) const override {
+        return 0;
+    }
 };
 
 } // namespace
