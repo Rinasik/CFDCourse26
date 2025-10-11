@@ -357,7 +357,9 @@ public:
         // periodic faces
         for (const PeriodicFacePair& periodic : periodic_pairs_) {
             auto [i, j] = periodic.icollocs;
-
+            
+            // ToDo: поменять реализацию - тк матрица перестает быть sparse - тк добавляем 0
+            // mat.value(i,k) !=0 - только тогда добавляем
             for (size_t k = 0; k < ecol_.size(); ++k) {
                 mat.add_value(j, k, mat.value(i, k));
                 mat.set_value(i, k, 0);
