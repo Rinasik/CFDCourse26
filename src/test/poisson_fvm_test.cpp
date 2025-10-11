@@ -331,13 +331,20 @@ public:
 };
 
 class SphericalGrid1D : public Grid1D {
+public:
     SphericalGrid1D(double r0, double r1, size_t n_cells) : Grid1D(r0, r1, n_cells) {}
 
     double face_area(size_t iface) const override {
-        return 2 * M_PI * vector_abs(face_center(iface)) * Grid1D::face_area(iface);
+        return 4 * M_PI * vector_abs(face_center(iface)) * vector_abs(face_center(iface));
     }
+
     double cell_volume(size_t icell) const override {
-        return 2 * M_PI * vector_abs(cell_center(icell)) * Grid1D::cell_volume(icell);
+        auto faces = Grid1D::tab_cell_face(icell);
+
+        double outter_radius = vector_abs(face_center(faces[1]));
+        double inner_radius = vector_abs(face_center(faces[0]));
+        return 4.0 / 3.0 * M_PI *
+               (outter_radius * outter_radius * outter_radius - inner_radius * inner_radius * inner_radius);
     }
 };
 
@@ -387,17 +394,9 @@ public:
     }
 
     virtual double face_lambda(size_t iface) const {
-        auto face_center = grid_->face_center(iface);
         auto [i, j] = ecol_.tab_face_colloc(iface);
 
-        double lambda = vector_abs(ecol_.points[i] - ecol_.points[j]) * (lambda_[i] * lambda_[j]) /
-                        (lambda_[i] * vector_abs(ecol_.points[i] - face_center) +
-                         lambda_[j] * vector_abs(ecol_.points[j] - face_center));
-
-        if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
-            auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
-            lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
-        }
+        double lambda = 2 * lambda_[i] * lambda_[j] / (lambda_[i] + lambda_[j]);
 
         return lambda;
     }
@@ -451,6 +450,22 @@ public:
     }
     double exact_rhs(Point) const override {
         return 0;
+    }
+
+    double face_lambda(size_t iface) const override {
+        auto face_center = grid_->face_center(iface);
+        auto [i, j] = ecol_.tab_face_colloc(iface);
+
+        double lambda = vector_abs(ecol_.points[i] - ecol_.points[j]) * (lambda_[i] * lambda_[j]) /
+                        (lambda_[i] * vector_abs(ecol_.points[i] - face_center) +
+                         lambda_[j] * vector_abs(ecol_.points[j] - face_center));
+
+        if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
+            auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
+            lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
+        }
+
+        return lambda;
     }
 };
 
@@ -559,16 +574,32 @@ public:
         return rhs;
     }
 
+    double face_lambda(size_t iface) const override {
+        auto face_center = grid_->face_center(iface);
+        auto [i, j] = ecol_.tab_face_colloc(iface);
+
+        double lambda = vector_abs(ecol_.points[i] - ecol_.points[j]) * (lambda_[i] * lambda_[j]) /
+                        (lambda_[i] * vector_abs(ecol_.points[i] - face_center) +
+                         lambda_[j] * vector_abs(ecol_.points[j] - face_center));
+
+        if ((vector_abs(face_center) - r0_) < std::numeric_limits<double>::epsilon()) {
+            auto r_1 = std::max(vector_abs(ecol_.points[i]), vector_abs(ecol_.points[j]));
+            lambda = lambda * vector_abs(ecol_.points[i] - ecol_.points[j]) / r0_ / (log(r_1) - log(r0_));
+        }
+
+        return lambda;
+    }
+
 private:
     std::shared_ptr<IFvmFaceGradient> grad_computer_;
 };
 
 /////////////////////////////////////////////////
-// Spherical2D Worker
+// Spherical1D Worker
 /////////////////////////////////////////////////
-class TestPoissonFvmWorker_Spherical2D : public TestPoissonFvmWorker_Symmetric {
+class TestPoissonFvmWorker_Spherical1D : public TestPoissonFvmWorker_Symmetric {
 public:
-    TestPoissonFvmWorker_Spherical2D(double r0, double lambda0, size_t n_cells)
+    TestPoissonFvmWorker_Spherical1D(double r0, double lambda0, size_t n_cells)
         : TestPoissonFvmWorker_Symmetric(std::make_shared<SphericalGrid1D>(r0, 1.0 + r0, n_cells), r0) {
 
         // lambda
@@ -592,15 +623,18 @@ public:
         const double rk = r0_ + 0.5;
         const double k0 = lambda_.front();
         const double k1 = lambda_.back();
+
         const double a = 1.0;
         const double b = 0.0;
-        const double B = std::log(rk / r0) / k0 + std::log(r1 / rk) / k1;
+
+        const double С = (a - b) * r0 * r1 * rk / ((rk - r0) * r1 / k0 + (r1 - rk) * r0 / k1);
         if (r < rk) {
-            return a + (b - a) / (B * k0) * std::log(r / r0);
+            return С / k0 * (1 / r - 1 / r0) + a;
         } else {
-            return b + (b - a) / (B * k1) * std::log(r / r1);
+            return С / k1 * (1 / r - 1 / r1) + b;
         }
     }
+
     double exact_rhs(Point) const override {
         return 0;
     }
@@ -645,6 +679,23 @@ TEST_CASE("Poisson radial solver 2D", "[poisson2-fvm-radial]") {
         } while (fabs(n2 - n2_prev) >= 1e-6);
 
         std::cout << worker.grid()->n_cells() << " " << n2 << std::endl;
+
+        auto found = norm2_for_compare.find(n_cells);
+        if (found != norm2_for_compare.end()) {
+            CHECK(n2 == Approx(found->second).margin(1e-6));
+        }
+    }
+}
+
+TEST_CASE("Poisson spherical solver 1D", "[poisson1-fvm-spherical]") {
+    std::cout << std::endl << "--- [poisson1-fvm-spherical] --- " << std::endl;
+
+    std::map<size_t, double> norm2_for_compare{};
+
+    for (size_t n_cells : {10, 20, 50, 100, 200, 500, 1000}) {
+        TestPoissonFvmWorker_Spherical1D worker(0.05, 10, n_cells);
+        double n2 = worker.solve();
+        std::cout << n_cells << " " << n2 << std::endl;
 
         auto found = norm2_for_compare.find(n_cells);
         if (found != norm2_for_compare.end()) {
