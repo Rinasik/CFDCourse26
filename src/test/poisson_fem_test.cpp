@@ -37,9 +37,9 @@ protected:
     FemAssembler fem_;
     std::vector<double> u_;
 
-    virtual std::vector<double> element_load_vector(size_t ielem) const = 0;
-    virtual std::vector<double> element_mass_matrix(size_t ielem) const = 0;
-    virtual std::vector<double> element_stiffness_matrix(size_t ielem) const = 0;
+    virtual std::vector<double> element_load_vector(size_t ielem) const;
+    virtual std::vector<double> element_mass_matrix(size_t ielem) const;
+    virtual std::vector<double> element_stiffness_matrix(size_t ielem) const;
 
     CsrMatrix approximate_lhs() const;
     std::vector<double> approximate_rhs() const;
@@ -127,6 +127,83 @@ double ITestPoissonFemWorker::compute_norm2() const {
     return std::sqrt(integral / full_area);
 }
 
+std::vector<double> ITestPoissonFemWorker::element_load_vector(size_t ielem) const {
+    auto elem = fem_.element(ielem);
+    std::shared_ptr<const Quadrature> quad = elem.quadrature;
+
+    auto basis = elem.basis;
+    auto geom = elem.geometry;
+
+    std::vector<double> result(basis->size(), 0.0);
+
+    for (size_t k = 0; k < quad->size(); ++k) {
+        Point p = quad->point(k);
+        double w = quad->weight(k);
+
+        FemElementValue value(&elem, p);
+
+        for (size_t i = 0; i < result.capacity(); ++i) {
+            result[i] += w * value.phi(i) * geom->jacobi(p).modj;
+        }
+    }
+
+    return result;
+}
+
+std::vector<double> ITestPoissonFemWorker::element_mass_matrix(size_t ielem) const {
+    auto elem = fem_.element(ielem);
+    std::shared_ptr<const Quadrature> quad = elem.quadrature;
+
+    auto basis = elem.basis;
+    auto geom = elem.geometry;
+
+    auto dof = basis->size();
+
+    std::vector<double> result(dof * dof, 0.0);
+
+    for (size_t k = 0; k < quad->size(); ++k) {
+        Point p = quad->point(k);
+        double w = quad->weight(k);
+
+        FemElementValue value(&elem, p);
+
+        for (size_t i = 0; i < dof; ++i) {
+            for (size_t j = 0; j < dof; ++j) {
+                result[i + j * dof] += w * value.phi(i) * value.phi(j) * geom->jacobi(p).modj;
+            }
+        }
+    }
+
+    return result;
+}
+
+std::vector<double> ITestPoissonFemWorker::element_stiffness_matrix(size_t ielem) const {
+    auto elem = fem_.element(ielem);
+    std::shared_ptr<const Quadrature> quad = elem.quadrature;
+
+    auto basis = elem.basis;
+    auto geom = elem.geometry;
+
+    auto dof = basis->size();
+
+    std::vector<double> result(dof * dof, 0.0);
+
+    for (size_t k = 0; k < quad->size(); ++k) {
+        Point p = quad->point(k);
+        double w = quad->weight(k);
+
+        FemElementValue value(&elem, p);
+
+        for (size_t i = 0; i < dof; ++i) {
+            for (size_t j = 0; j < dof; ++j) {
+                result[i + j * dof] += w * dot_product(value.grad_phi(i), value.grad_phi(j)) * geom->jacobi(p).modj;
+            }
+        }
+    }
+
+    return result;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // ITestPoisson1FemWorker
 ////////////////////////////////////////////////////////////////////////////////
@@ -140,6 +217,27 @@ struct ITestPoisson1FemWorker : public ITestPoissonFemWorker {
         return 400 * x * x * sin(10 * x * x) - 20 * cos(10 * x * x);
     }
     ITestPoisson1FemWorker(const IGrid& grid, const FemAssembler& fem) : ITestPoissonFemWorker(grid, fem) {}
+};
+
+////////////////////////////////////////////////////////////////////////////////
+// ITestPoisson2FemWorker
+////////////////////////////////////////////////////////////////////////////////
+struct ITestPoisson2FemWorker : public ITestPoissonFemWorker {
+
+    double exact_solution(Point p) const override {
+        double x = p.x;
+        double y = p.y;
+        return cos(10 * x * x) * sin(10 * y) + sin(10 * x * x) * cos(10 * x);
+    }
+
+    double exact_rhs(Point p) const override {
+        double x = p.x;
+        double y = p.y;
+        return (20 * sin(10 * x * x) + (400 * x * x + 100) * cos(10 * x * x)) * sin(10 * y) +
+               (400 * x * x + 100) * cos(10 * x) * sin(10 * x * x) +
+               (400 * x * sin(10 * x) - 20 * cos(10 * x)) * cos(10 * x * x);
+    }
+    ITestPoisson2FemWorker(const IGrid& grid, const FemAssembler& fem) : ITestPoissonFemWorker(grid, fem) {}
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -167,7 +265,7 @@ FemAssembler TestPoissonLinearSegmentWorker::build_fem(const IGrid& grid) {
 
         auto geom = std::make_shared<SegmentLinearGeometry>(p0, p1);
         auto basis = std::make_shared<SegmentLinearBasis>();
-        std::shared_ptr<const Quadrature> quad = nullptr;
+        std::shared_ptr<const Quadrature> quad = quadrature_segment_gauss2();
         FemElement elem{geom, basis, quad};
 
         elements.push_back(elem);
@@ -178,16 +276,59 @@ FemAssembler TestPoissonLinearSegmentWorker::build_fem(const IGrid& grid) {
 }
 
 std::vector<double> TestPoissonLinearSegmentWorker::element_load_vector(size_t ielem) const {
-    double s = grid_.cell_volume(ielem) / 2.0;
-    return {s, s};
+    return ITestPoissonFemWorker::element_load_vector(ielem);
 }
 std::vector<double> TestPoissonLinearSegmentWorker::element_mass_matrix(size_t ielem) const {
-    double s = grid_.cell_volume(ielem) / 6;
-    return {2 * s, s, s, 2 * s};
+    return ITestPoissonFemWorker::element_mass_matrix(ielem);
 }
 std::vector<double> TestPoissonLinearSegmentWorker::element_stiffness_matrix(size_t ielem) const {
-    double s = 1.0 / grid_.cell_volume(ielem);
-    return {s, -s, -s, s};
+    return ITestPoissonFemWorker::element_stiffness_matrix(ielem);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// TestPoissonLinearSegmentWorker
+///////////////////////////////////////////////////////////////////////////////
+struct TestPoissonLinearSegmentWorker2D : public ITestPoisson2FemWorker {
+    TestPoissonLinearSegmentWorker2D(const IGrid& grid) : ITestPoisson2FemWorker(grid, build_fem(grid)) {}
+    static FemAssembler build_fem(const IGrid& grid);
+
+    std::vector<double> element_load_vector(size_t ielem) const override;
+    std::vector<double> element_mass_matrix(size_t ielem) const override;
+    std::vector<double> element_stiffness_matrix(size_t ielem) const override;
+};
+
+FemAssembler TestPoissonLinearSegmentWorker2D::build_fem(const IGrid& grid) {
+    size_t n_bases = grid.n_points();
+    std::vector<FemElement> elements;
+    std::vector<std::vector<size_t>> tab_elem_basis;
+
+    // elements
+    for (size_t icell = 0; icell < grid.n_cells(); ++icell) {
+        std::vector<size_t> ipoints = grid.tab_cell_point(icell);
+        Point p0 = grid.point(ipoints[0]);
+        Point p1 = grid.point(ipoints[1]);
+        Point p2 = grid.point(ipoints[2]);
+
+        auto geom = std::make_shared<TriangleLinearGeometry>(p0, p1, p2);
+        auto basis = std::make_shared<TriangleLinearBasis>();
+        auto quad = quadrature_triangle_gauss3();
+        FemElement elem{geom, basis, quad};
+
+        elements.push_back(elem);
+        tab_elem_basis.push_back(ipoints);
+    }
+
+    return FemAssembler(n_bases, elements, tab_elem_basis);
+}
+
+std::vector<double> TestPoissonLinearSegmentWorker2D::element_load_vector(size_t ielem) const {
+    return ITestPoissonFemWorker::element_load_vector(ielem);
+}
+std::vector<double> TestPoissonLinearSegmentWorker2D::element_mass_matrix(size_t ielem) const {
+    return ITestPoissonFemWorker::element_mass_matrix(ielem);
+}
+std::vector<double> TestPoissonLinearSegmentWorker2D::element_stiffness_matrix(size_t ielem) const {
+    return ITestPoissonFemWorker::element_stiffness_matrix(ielem);
 }
 
 } // namespace
@@ -197,10 +338,44 @@ std::vector<double> TestPoissonLinearSegmentWorker::element_stiffness_matrix(siz
 ///////////////////////////////////////////////////////////////////////////////
 TEST_CASE("Poisson-fem 1D solver, linear segment elements", "[poisson1-fem-linsegm]") {
     std::cout << std::endl << "--- [poisson1-fem-linsegm] --- " << std::endl;
-    Grid1D grid(0, 1, 10);
-    TestPoissonLinearSegmentWorker worker(grid);
-    double nrm = worker.solve();
-    worker.save_vtk("poisson1_fem.vtk");
-    std::cout << grid.n_cells() << " " << nrm << std::endl;
-    CHECK(nrm == Approx(0.138156).margin(1e-6));
+
+    std::map<size_t, double> norm2_for_compare{
+        {10, 0.138156},
+    };
+
+    for (size_t n_cells : {10, 20, 50, 100, 200, 500, 1000}) {
+        Grid1D grid(0, 1, n_cells);
+        TestPoissonLinearSegmentWorker worker(grid);
+        double nrm = worker.solve();
+        worker.save_vtk("poisson1_fem.vtk");
+        std::cout << grid.n_cells() << " " << nrm << std::endl;
+
+        auto found = norm2_for_compare.find(n_cells);
+        if (found != norm2_for_compare.end()) {
+            CHECK(nrm == Approx(found->second).margin(1e-6));
+        }
+    }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// [poisson2-fem-linsegm]
+///////////////////////////////////////////////////////////////////////////////
+TEST_CASE("Poisson-fem 2D solver, linear segment elements", "[poisson2-fem-linsegm]") {
+    std::cout << std::endl << "--- [poisson2-fem-linsegm] --- " << std::endl;
+
+    std::map<size_t, double> norm2_for_compare{};
+
+    for (size_t n_cells : {10, 20, 50, 100, 200, 500}) {
+        auto grid = UnstructuredGrid2D::vtk_read(
+            test_directory_file("trigrid/trigrid_" + std::to_string(n_cells * n_cells) + ".vtk"), true);
+        TestPoissonLinearSegmentWorker2D worker(grid);
+        double nrm = worker.solve();
+
+        std::cout << grid.n_cells() << " " << nrm << std::endl;
+
+        auto found = norm2_for_compare.find(n_cells);
+        if (found != norm2_for_compare.end()) {
+            CHECK(nrm == Approx(found->second).margin(1e-6));
+        }
+    }
 }
