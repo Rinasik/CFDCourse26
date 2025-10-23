@@ -13,5 +13,7 @@ std::shared_ptr<const Quadrature> quadrature_triangle_gauss4();
 std::shared_ptr<const Quadrature> quadrature_triangle_gauss5();
 std::shared_ptr<const Quadrature> quadrature_triangle_gauss6();
 
+std::shared_ptr<const Quadrature> quadrature_triangle_pointwise();
+
 } // namespace cfd
 #endif

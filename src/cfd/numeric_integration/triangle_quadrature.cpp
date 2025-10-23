@@ -83,3 +83,10 @@ std::shared_ptr<const Quadrature> cfd::quadrature_triangle_gauss6() {
                             0.08285107561837 / 2, 0.08285107561837 / 2, 0.08285107561837 / 2, 0.08285107561837 / 2});
     return quad;
 }
+
+std::shared_ptr<const Quadrature> cfd::quadrature_triangle_pointwise() {
+    static auto quad = std::make_shared<Quadrature>(std::vector<Point>{{0.0, 0.0}, {1.0, 0.0}, {0.0, 1.0}},
+                                                    std::vector<double>{1.0 / 6.0, 1.0 / 6.0, 1.0 / 6.0});
+
+    return quad;
+}

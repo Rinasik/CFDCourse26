@@ -311,7 +311,7 @@ FemAssembler TestPoissonLinearSegmentWorker2D::build_fem(const IGrid& grid) {
 
         auto geom = std::make_shared<TriangleLinearGeometry>(p0, p1, p2);
         auto basis = std::make_shared<TriangleLinearBasis>();
-        auto quad = quadrature_triangle_gauss3();
+        auto quad = quadrature_triangle_pointwise();
         FemElement elem{geom, basis, quad};
 
         elements.push_back(elem);
