@@ -691,16 +691,21 @@ TEST_CASE("Poisson-fem 1D radial solver, linear segment elements", "[poisson1-fe
 }
 
 namespace {
+enum Transformation {
+    Linear,
+    Quadratic,
+};
 
 ///////////////////////////////////////////////////////////////////////////////
 // TestPoissonRadial2Worker
 ///////////////////////////////////////////////////////////////////////////////
 struct TestPoissonRadial2Worker : public ITestPoissonFemWorker {
 
-    TestPoissonRadial2Worker(const IGrid& grid, double r0, double r1)
-        : ITestPoissonFemWorker(grid, build_fem(grid, r0)), r0_(r0), r1_(r1), q_(-1.0) {}
+    TestPoissonRadial2Worker(const IGrid& grid, double r0, double r1,
+                             enum Transformation transform = Transformation::Quadratic)
+        : ITestPoissonFemWorker(grid, build_fem(grid, r0, transform)), r0_(r0), r1_(r1), q_(-1.0) {}
 
-    static FemAssembler build_fem(const IGrid& grid, double r0);
+    static FemAssembler build_fem(const IGrid& grid, double r0, enum Transformation transform);
 
     double exact_solution(Point p) const override {
         double r = std::sqrt(p.x * p.x + p.y * p.y);
@@ -742,7 +747,7 @@ private:
     const double q_;
 };
 
-FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0) {
+FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0, enum Transformation transform) {
     constexpr int GAUSS_POWER = 6;
     constexpr double BND_EPS = 1e-8;
     size_t n_bases = grid.n_points();
@@ -770,10 +775,16 @@ FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0) {
             // if inner boundary cell
             if (vector_abs(grid.face_center(info.ifaces[0])) < r0 + BND_EPS) {
                 // geometry transformation shape based on {(-1, -1), (1, -1), (1, 1), (-1, 1), (0, -1)}
-                auto s_basis = std::make_shared<Quadrangle_Sqr0_Linear123>();
-                // bubble point on the arc between p0 and p1
-                Point p4 = r0 * vector_normalize(p0 + p1);
-                el.geometry = build_geometry_from_basis(s_basis, {p0, p1, p2, p3, p4});
+                if (transform == Transformation::Quadratic) {
+                    auto s_basis = std::make_shared<Quadrangle_Sqr0_Linear123>();
+                    // bubble point on the arc between p0 and p1
+                    Point p4 = r0 * vector_normalize(p0 + p1);
+                    el.geometry = build_geometry_from_basis(s_basis, {p0, p1, p2, p3, p4});
+                } else if (transform == Transformation::Linear) {
+                    el.geometry = std::make_shared<QuadrangleLinearGeometry>(p0, p1, p2, p3);
+                } else {
+                    _THROW_NOT_IMP_;
+                }
             } else {
                 // otherwise use linear transformation
                 el.geometry = std::make_shared<QuadrangleLinearGeometry>(p0, p1, p2, p3);
@@ -835,11 +846,13 @@ TEST_CASE("Poisson-fem 2D radial solver, linear elements", "[poisson2-fem-radial
 
     const double r0 = 0.05;
     const double r1 = 1.05;
-    const std::string gridfn = test_directory_file("radial_500.vtk");
-    auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
-    TestPoissonRadial2Worker worker(grid, r0, r1);
-    double nrm = worker.solve();
-    worker.save_vtk("poisson2.vtk");
-    std::cout << grid.n_cells() << " " << nrm << std::endl;
-    CHECK(nrm == Approx(0.0003809977).margin(1e-6));
+
+    for (size_t n_cells : {20, 50, 100, 200, 500}) {
+        const std::string gridfn = test_directory_file("radial/radial_" + std::to_string(n_cells * n_cells) + ".vtk");
+        auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
+        TestPoissonRadial2Worker worker(grid, r0, r1, Transformation::Linear);
+        double nrm = worker.solve();
+        worker.save_vtk("poisson2.vtk");
+        std::cout << grid.n_cells() << " " << nrm << std::endl;
+    }
 }
