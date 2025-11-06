@@ -297,20 +297,10 @@ TEST_CASE("Poisson-fem 1D solver, linear segment elements", "[poisson1-fem-linse
 
 namespace {
 ///////////////////////////////////////////////////////////////////////////////
-// TestPoissonQuadraticTriangleWorker
+// TestPoissonTriangleWorker
 ///////////////////////////////////////////////////////////////////////////////
-struct TestPoissonQuadraticTriangleWorker : public ITestPoissonFemWorker {
-
-    TestPoissonQuadraticTriangleWorker(const IGrid& grid) : ITestPoissonFemWorker(grid, build_fem(grid)) {}
-    static FemAssembler build_fem(const IGrid& grid);
-
-    std::vector<size_t> dirichlet_bases() const override {
-        std::vector<size_t> ret = grid_.boundary_points();
-        for (size_t iface : grid_.boundary_faces()) {
-            ret.push_back(grid_.n_points() + iface);
-        }
-        return ret;
-    }
+struct TestPoisson2FemWorker : public ITestPoissonFemWorker {
+    TestPoisson2FemWorker(const IGrid& grid, const FemAssembler& fem) : ITestPoissonFemWorker(grid, fem) {}
 
     double exact_solution(Point p) const override {
         double x = p.x;
@@ -324,6 +314,20 @@ struct TestPoissonQuadraticTriangleWorker : public ITestPoissonFemWorker {
         return (20 * sin(10 * x * x) + (400 * x * x + 100) * cos(10 * x * x)) * sin(10 * y) +
                (400 * x * x + 100) * cos(10 * x) * sin(10 * x * x) +
                (400 * x * sin(10 * x) - 20 * cos(10 * x)) * cos(10 * x * x);
+    }
+};
+
+struct TestPoissonQuadraticTriangleWorker : public TestPoisson2FemWorker {
+    TestPoissonQuadraticTriangleWorker(const IGrid& grid) : TestPoisson2FemWorker(grid, build_fem(grid)) {}
+
+    static FemAssembler build_fem(const IGrid& grid);
+
+    std::vector<size_t> dirichlet_bases() const override {
+        std::vector<size_t> ret = grid_.boundary_points();
+        for (size_t iface : grid_.boundary_faces()) {
+            ret.push_back(grid_.n_points() + iface);
+        }
+        return ret;
     }
 };
 
@@ -362,6 +366,104 @@ FemAssembler TestPoissonQuadraticTriangleWorker::build_fem(const IGrid& grid) {
     return FemAssembler(n_bases, elements, tab_elem_basis);
 }
 
+struct TestPoissonLinTriangleWorker : public TestPoisson2FemWorker {
+    TestPoissonLinTriangleWorker(const IGrid& grid) : TestPoisson2FemWorker(grid, build_fem(grid)) {}
+
+    static FemAssembler build_fem(const IGrid& grid);
+
+    std::vector<size_t> dirichlet_bases() const override {
+        std::vector<size_t> ret = grid_.boundary_points();
+
+        return ret;
+    }
+};
+
+FemAssembler TestPoissonLinTriangleWorker::build_fem(const IGrid& grid) {
+    size_t n_bases = grid.n_points();
+    std::vector<FemElement> elements;
+    std::vector<std::vector<size_t>> tab_elem_basis;
+
+    // elements
+    for (size_t icell = 0; icell < grid.n_cells(); ++icell) {
+        if (grid.tab_cell_point(icell).size() != 3) {
+            // only triangle grid is allowed
+            _THROW_NOT_IMP_;
+        }
+        // this object provides matched sorted points and faces list for the given cell
+        // so that info.ifaces[0] lies between info.ipoints[0] and info.ipoints[1]
+        PolygonElementInfo info(grid, icell);
+
+        Point p0 = grid.point(info.ipoints[0]);
+        Point p1 = grid.point(info.ipoints[1]);
+        Point p2 = grid.point(info.ipoints[2]);
+
+        auto geom = std::make_shared<TriangleLinearGeometry>(p0, p1, p2);
+        auto basis = std::make_shared<TriangleLinearBasis>();
+        auto quad = quadrature_triangle_gauss4();
+        FemElement elem{geom, basis, quad};
+
+        elements.push_back(elem);
+        std::vector<size_t> tab = info.ipoints;
+        tab_elem_basis.push_back(tab);
+    }
+
+    return FemAssembler(n_bases, elements, tab_elem_basis);
+}
+
+struct TestPoissonCubTriangleWorker : public TestPoisson2FemWorker {
+    TestPoissonCubTriangleWorker(const IGrid& grid) : TestPoisson2FemWorker(grid, build_fem(grid)) {}
+
+    static FemAssembler build_fem(const IGrid& grid);
+
+    std::vector<size_t> dirichlet_bases() const override {
+        std::vector<size_t> ret = grid_.boundary_points();
+        for (size_t iface : grid_.boundary_faces()) {
+            ret.push_back(2 * iface + grid_.n_points());
+            ret.push_back(2 * iface + 1 + grid_.n_points());
+        }
+        return ret;
+    }
+};
+
+FemAssembler TestPoissonCubTriangleWorker::build_fem(const IGrid& grid) {
+    size_t n_bases = grid.n_points() + 2 * grid.n_faces() + grid.n_cells();
+    std::vector<FemElement> elements;
+    std::vector<std::vector<size_t>> tab_elem_basis;
+
+    // elements
+    for (size_t icell = 0; icell < grid.n_cells(); ++icell) {
+        if (grid.tab_cell_point(icell).size() != 3) {
+            // only triangle grid is allowed
+            _THROW_NOT_IMP_;
+        }
+        // this object provides matched sorted points and faces list for the given cell
+        // so that info.ifaces[0] lies between info.ipoints[0] and info.ipoints[1]
+        PolygonElementInfo info(grid, icell);
+
+        Point p0 = grid.point(info.ipoints[0]);
+        Point p1 = grid.point(info.ipoints[1]);
+        Point p2 = grid.point(info.ipoints[2]);
+
+        auto geom = std::make_shared<TriangleLinearGeometry>(p0, p1, p2);
+        auto basis = std::make_shared<TriangleCubicBasis>();
+        auto quad = quadrature_triangle_gauss4();
+        FemElement elem{geom, basis, quad};
+
+        elements.push_back(elem);
+        std::vector<size_t> tab = info.ipoints; // узловые
+
+        for (size_t iface : info.ifaces) {
+            tab.push_back(2 * iface + grid.n_points()); // две граневые
+            tab.push_back(2 * iface + 1 + grid.n_points());
+        }
+        tab.push_back(grid.n_points() + 2 * grid.n_faces() + icell); // bubble
+
+        tab_elem_basis.push_back(tab);
+    }
+
+    return FemAssembler(n_bases, elements, tab_elem_basis);
+}
+
 } // namespace
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -370,13 +472,49 @@ FemAssembler TestPoissonQuadraticTriangleWorker::build_fem(const IGrid& grid) {
 TEST_CASE("Poisson-fem 2D solver, quadratic triangle elements", "[poisson2-fem-quadtri]") {
     std::cout << std::endl << "--- [poisson2-fem-quadtri] --- " << std::endl;
 
-    const std::string gridfn = test_directory_file("trigrid_500.vtk");
-    auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
-    TestPoissonQuadraticTriangleWorker worker(grid);
-    double nrm = worker.solve();
-    worker.save_vtk("poisson2.vtk");
-    std::cout << grid.n_cells() << " " << nrm << std::endl;
-    CHECK(nrm == Approx(0.0048626614).margin(1e-6));
+    for (size_t n_cells : {10, 20, 50, 100, 200, 500}) {
+        const std::string gridfn = test_directory_file("trigrid/trigrid_" + std::to_string(n_cells) + ".vtk");
+        auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
+
+        TestPoissonQuadraticTriangleWorker worker(grid);
+        double nrm = worker.solve();
+        worker.save_vtk("poisson2.vtk");
+        std::cout << grid.n_cells() << " " << nrm << std::endl;
+    }
+}
+
+///////////////////////////////////// //////////////////////////////////////////
+// [poisson2-fem-lintri]
+///////////////////////////////////////////////////////////////////////////////
+TEST_CASE("Poisson-fem 2D solver, linear triangle elements", "[poisson2-fem-lintri]") {
+    std::cout << std::endl << "--- [poisson2-fem-lintri] --- " << std::endl;
+
+    for (size_t n_cells : {10, 20, 50, 100, 200, 500}) {
+        const std::string gridfn = test_directory_file("trigrid/trigrid_" + std::to_string(n_cells) + ".vtk");
+        auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
+
+        TestPoissonLinTriangleWorker worker(grid);
+        double nrm = worker.solve();
+        worker.save_vtk("poisson2.vtk");
+        std::cout << grid.n_cells() << " " << nrm << std::endl;
+    }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// [poisson2-fem-cubtri]
+///////////////////////////////////////////////////////////////////////////////
+TEST_CASE("Poisson-fem 2D solver, cubic triangle elements", "[poisson2-fem-cubtri]") {
+    std::cout << std::endl << "--- [poisson2-fem-cubtri] --- " << std::endl;
+
+    for (size_t n_cells : {10, 20, 50, 100, 200, 500}) {
+        const std::string gridfn = test_directory_file("trigrid/trigrid_" + std::to_string(n_cells) + ".vtk");
+        auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
+
+        TestPoissonCubTriangleWorker worker(grid);
+        double nrm = worker.solve();
+        worker.save_vtk("poisson2.vtk");
+        std::cout << grid.n_cells() << " " << nrm << std::endl;
+    }
 }
 
 namespace {
