@@ -417,6 +417,7 @@ struct TestPoissonCubTriangleWorker : public TestPoisson2FemWorker {
 
     std::vector<size_t> dirichlet_bases() const override {
         std::vector<size_t> ret = grid_.boundary_points();
+
         for (size_t iface : grid_.boundary_faces()) {
             ret.push_back(2 * iface + grid_.n_points());
             ret.push_back(2 * iface + 1 + grid_.n_points());
@@ -426,7 +427,7 @@ struct TestPoissonCubTriangleWorker : public TestPoisson2FemWorker {
 };
 
 FemAssembler TestPoissonCubTriangleWorker::build_fem(const IGrid& grid) {
-    size_t n_bases = grid.n_points() + 2 * grid.n_faces() + grid.n_cells();
+    size_t n_bases = grid.n_points() + grid.n_cells() + 2 * grid.n_faces();
     std::vector<FemElement> elements;
     std::vector<std::vector<size_t>> tab_elem_basis;
 
@@ -692,8 +693,13 @@ TEST_CASE("Poisson-fem 1D radial solver, linear segment elements", "[poisson1-fe
 
 namespace {
 enum Transformation {
-    Linear,
-    Quadratic,
+    LinearTransform,
+    QuadraticTransform,
+};
+
+enum Basis {
+    LinearBasis,
+    QuadraticBasis
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -702,10 +708,11 @@ enum Transformation {
 struct TestPoissonRadial2Worker : public ITestPoissonFemWorker {
 
     TestPoissonRadial2Worker(const IGrid& grid, double r0, double r1,
-                             enum Transformation transform = Transformation::Quadratic)
-        : ITestPoissonFemWorker(grid, build_fem(grid, r0, transform)), r0_(r0), r1_(r1), q_(-1.0) {}
+                             enum Transformation transform = Transformation::QuadraticTransform,
+                             enum Basis basis = Basis::LinearBasis)
+        : ITestPoissonFemWorker(grid, build_fem(grid, r0, transform, basis)), r0_(r0), r1_(r1), q_(-1.0) {}
 
-    static FemAssembler build_fem(const IGrid& grid, double r0, enum Transformation transform);
+    static FemAssembler build_fem(const IGrid& grid, double r0, enum Transformation transform, enum Basis basis);
 
     double exact_solution(Point p) const override {
         double r = std::sqrt(p.x * p.x + p.y * p.y);
@@ -723,6 +730,7 @@ struct TestPoissonRadial2Worker : public ITestPoissonFemWorker {
                 // iface is a face from the outer boundary
                 for (size_t ipoint : grid_.tab_face_point(iface)) {
                     ret.insert(ipoint);
+                    // ret.insert(iface);
                 }
             }
         }
@@ -747,10 +755,12 @@ private:
     const double q_;
 };
 
-FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0, enum Transformation transform) {
+FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0, enum Transformation transform,
+                                                 enum Basis basis) {
     constexpr int GAUSS_POWER = 6;
     constexpr double BND_EPS = 1e-8;
-    size_t n_bases = grid.n_points();
+    size_t q_element_index = 0;
+
     std::vector<FemElement> elements;
     std::vector<std::vector<size_t>> tab_elem_basis;
 
@@ -768,6 +778,19 @@ FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0, e
             // P-element for 3 points cell. Guaranteed to be not inner boundary cell.
             el.geometry = std::make_shared<TriangleLinearGeometry>(p0, p1, p2);
             el.basis = std::make_shared<TriangleLinearBasis>();
+
+            switch (basis) {
+            case Basis::LinearBasis:
+                el.basis = std::make_shared<TriangleLinearBasis>();
+                break;
+            case Basis::QuadraticBasis:
+                el.basis = std::make_shared<TriangleQuadraticBasis>();
+                break;
+            default:
+                _THROW_NOT_IMP_;
+                break;
+            }
+
             el.quadrature = quadrature_triangle_gauss<GAUSS_POWER>();
         } else {
             // Q-element for 4 points cell
@@ -775,12 +798,12 @@ FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0, e
             // if inner boundary cell
             if (vector_abs(grid.face_center(info.ifaces[0])) < r0 + BND_EPS) {
                 // geometry transformation shape based on {(-1, -1), (1, -1), (1, 1), (-1, 1), (0, -1)}
-                if (transform == Transformation::Quadratic) {
+                if (transform == Transformation::QuadraticTransform) {
                     auto s_basis = std::make_shared<Quadrangle_Sqr0_Linear123>();
                     // bubble point on the arc between p0 and p1
                     Point p4 = r0 * vector_normalize(p0 + p1);
                     el.geometry = build_geometry_from_basis(s_basis, {p0, p1, p2, p3, p4});
-                } else if (transform == Transformation::Linear) {
+                } else if (transform == Transformation::LinearTransform) {
                     el.geometry = std::make_shared<QuadrangleLinearGeometry>(p0, p1, p2, p3);
                 } else {
                     _THROW_NOT_IMP_;
@@ -789,13 +812,46 @@ FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0, e
                 // otherwise use linear transformation
                 el.geometry = std::make_shared<QuadrangleLinearGeometry>(p0, p1, p2, p3);
             }
-            el.basis = std::make_shared<QuadrangleLinearBasis>();
+
+            switch (basis) {
+            case Basis::LinearBasis:
+                el.basis = std::make_shared<QuadrangleLinearBasis>();
+                break;
+            case Basis::QuadraticBasis:
+                el.basis = std::make_shared<QuadrangleQuadraticBasis>();
+                break;
+            default:
+                _THROW_NOT_IMP_;
+                break;
+            }
+
             el.quadrature = quadrature_square_gauss<GAUSS_POWER>();
         }
         elements.push_back(el);
+
         std::vector<size_t> tab = info.ipoints;
+        for (size_t iface : info.ifaces) {
+            tab.push_back(iface + grid.n_points()); // граневые
+        }
+        if (info.n_points() == 4) { // bubble для 4-x узловых
+            tab.push_back(grid.n_points() + grid.n_faces() + q_element_index++);
+        }
+
         tab_elem_basis.push_back(tab);
     }
+
+    size_t n_bases;
+    switch (basis) {
+    case Basis::LinearBasis:
+        n_bases = grid.n_points();
+        break;
+    case Basis::QuadraticBasis:
+        n_bases = grid.n_points() + grid.n_faces() + q_element_index;
+        break;
+    default:
+        _THROW_NOT_IMP_;
+    }
+
     FemAssembler ret(n_bases, elements, tab_elem_basis);
 
     // create boundary element on the inner boundary
@@ -850,7 +906,7 @@ TEST_CASE("Poisson-fem 2D radial solver, linear elements", "[poisson2-fem-radial
     for (size_t n_cells : {20, 50, 100, 200, 500}) {
         const std::string gridfn = test_directory_file("radial/radial_" + std::to_string(n_cells * n_cells) + ".vtk");
         auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
-        TestPoissonRadial2Worker worker(grid, r0, r1, Transformation::Linear);
+        TestPoissonRadial2Worker worker(grid, r0, r1, Transformation::LinearTransform, Basis::QuadraticBasis);
         double nrm = worker.solve();
         worker.save_vtk("poisson2.vtk");
         std::cout << grid.n_cells() << " " << nrm << std::endl;
