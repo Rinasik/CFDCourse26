@@ -324,7 +324,7 @@ struct TestPoissonQuadraticTriangleWorker : public TestPoisson2FemWorker {
 
     std::vector<size_t> dirichlet_bases() const override {
         std::vector<size_t> ret = grid_.boundary_points();
-        for (size_t iface : grid_.boundary_faces()) {
+        for (size_t iface: grid_.boundary_faces()) {
             ret.push_back(grid_.n_points() + iface);
         }
         return ret;
@@ -357,7 +357,7 @@ FemAssembler TestPoissonQuadraticTriangleWorker::build_fem(const IGrid& grid) {
 
         elements.push_back(elem);
         std::vector<size_t> tab = info.ipoints;
-        for (size_t i=0; i<info.n_points(); ++i){
+        for (size_t i = 0; i < info.n_points(); ++i) {
             size_t iface = info.ifaces[i];
             tab.push_back(grid.n_points() + iface);
         }
@@ -419,7 +419,7 @@ struct TestPoissonCubTriangleWorker : public TestPoisson2FemWorker {
     std::vector<size_t> dirichlet_bases() const override {
         std::vector<size_t> ret = grid_.boundary_points();
 
-        for (size_t iface : grid_.boundary_faces()) {
+        for (size_t iface: grid_.boundary_faces()) {
             ret.push_back(2 * iface + grid_.n_points());
             ret.push_back(2 * iface + 1 + grid_.n_points());
         }
@@ -454,9 +454,15 @@ FemAssembler TestPoissonCubTriangleWorker::build_fem(const IGrid& grid) {
         elements.push_back(elem);
         std::vector<size_t> tab = info.ipoints; // узловые
 
-        for (size_t iface : info.ifaces) {
-            tab.push_back(2 * iface + grid.n_points()); // две граневые
-            tab.push_back(2 * iface + 1 + grid.n_points());
+        for (size_t i = 0; i < info.n_points(); ++i) {
+            size_t iface = info.ifaces[i];
+            if (!info.is_face_reverted[i]) {                    // в правом элементе грань "перевёрнута"
+                tab.push_back(grid.n_points() + 2 * iface + 0); // две граневые
+                tab.push_back(grid.n_points() + 2 * iface + 1);
+            } else {
+                tab.push_back(grid.n_points() + 2 * iface + 1);
+                tab.push_back(grid.n_points() + 2 * iface + 0);
+            }
         }
         tab.push_back(grid.n_points() + 2 * grid.n_faces() + icell); // bubble
 
@@ -474,7 +480,7 @@ FemAssembler TestPoissonCubTriangleWorker::build_fem(const IGrid& grid) {
 TEST_CASE("Poisson-fem 2D solver, quadratic triangle elements", "[poisson2-fem-quadtri]") {
     std::cout << std::endl << "--- [poisson2-fem-quadtri] --- " << std::endl;
 
-    for (size_t n_cells : {10, 20, 50, 100, 200, 500}) {
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500}) {
         const std::string gridfn = test_directory_file("trigrid/trigrid_" + std::to_string(n_cells) + ".vtk");
         auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
 
@@ -491,7 +497,7 @@ TEST_CASE("Poisson-fem 2D solver, quadratic triangle elements", "[poisson2-fem-q
 TEST_CASE("Poisson-fem 2D solver, linear triangle elements", "[poisson2-fem-lintri]") {
     std::cout << std::endl << "--- [poisson2-fem-lintri] --- " << std::endl;
 
-    for (size_t n_cells : {10, 20, 50, 100, 200, 500}) {
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500}) {
         const std::string gridfn = test_directory_file("trigrid/trigrid_" + std::to_string(n_cells) + ".vtk");
         auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
 
@@ -508,7 +514,7 @@ TEST_CASE("Poisson-fem 2D solver, linear triangle elements", "[poisson2-fem-lint
 TEST_CASE("Poisson-fem 2D solver, cubic triangle elements", "[poisson2-fem-cubtri]") {
     std::cout << std::endl << "--- [poisson2-fem-cubtri] --- " << std::endl;
 
-    for (size_t n_cells : {10, 20, 50, 100, 200, 500}) {
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500}) {
         const std::string gridfn = test_directory_file("trigrid/trigrid_" + std::to_string(n_cells) + ".vtk");
         auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
 
@@ -711,7 +717,8 @@ struct TestPoissonRadial2Worker : public ITestPoissonFemWorker {
     TestPoissonRadial2Worker(const IGrid& grid, double r0, double r1,
                              enum Transformation transform = Transformation::QuadraticTransform,
                              enum Basis basis = Basis::LinearBasis)
-        : ITestPoissonFemWorker(grid, build_fem(grid, r0, transform, basis)), r0_(r0), r1_(r1), q_(-1.0) {}
+        : ITestPoissonFemWorker(grid, build_fem(grid, r0, transform, basis)), r0_(r0), r1_(r1), q_(-1.0),
+          basis_(basis) {}
 
     static FemAssembler build_fem(const IGrid& grid, double r0, enum Transformation transform, enum Basis basis);
 
@@ -731,7 +738,10 @@ struct TestPoissonRadial2Worker : public ITestPoissonFemWorker {
                 // iface is a face from the outer boundary
                 for (size_t ipoint: grid_.tab_face_point(iface)) {
                     ret.insert(ipoint);
-                    // ret.insert(iface);
+
+                    if (basis_ == Basis::QuadraticBasis) {
+                        ret.insert(iface + grid_.n_points());
+                    }
                 }
             }
         }
@@ -754,6 +764,7 @@ private:
     const double r0_;
     const double r1_;
     const double q_;
+    const enum Basis basis_;
 };
 
 FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0, enum Transformation transform,
@@ -831,11 +842,20 @@ FemAssembler TestPoissonRadial2Worker::build_fem(const IGrid& grid, double r0, e
         elements.push_back(el);
 
         std::vector<size_t> tab = info.ipoints;
-        for (size_t iface : info.ifaces) {
-            tab.push_back(iface + grid.n_points()); // граневые
-        }
-        if (info.n_points() == 4) { // bubble для 4-x узловых
-            tab.push_back(grid.n_points() + grid.n_faces() + q_element_index++);
+        switch (basis) {
+        case Basis::LinearBasis:
+            break;
+        case Basis::QuadraticBasis:
+            for (size_t iface: info.ifaces) {
+                tab.push_back(iface + grid.n_points()); // граневые
+            }
+            if (info.n_points() == 4) { // bubble для 4-x узловых
+                tab.push_back(grid.n_points() + grid.n_faces() + q_element_index++);
+            }
+            break;
+        default:
+            _THROW_NOT_IMP_;
+            break;
         }
 
         tab_elem_basis.push_back(tab);
@@ -904,10 +924,10 @@ TEST_CASE("Poisson-fem 2D radial solver, linear elements", "[poisson2-fem-radial
     const double r0 = 0.05;
     const double r1 = 1.05;
 
-    for (size_t n_cells : {20, 50, 100, 200, 500}) {
-        const std::string gridfn = test_directory_file("radial/radial_" + std::to_string(n_cells * n_cells) + ".vtk");
+    for (size_t n_cells: {200, 400, 2500, 10000, 40000, 100000, 250000}) {
+        const std::string gridfn = test_directory_file("radial/radial_" + std::to_string(n_cells) + ".vtk");
         auto grid = UnstructuredGrid2D::vtk_read(gridfn, true);
-        TestPoissonRadial2Worker worker(grid, r0, r1, Transformation::LinearTransform, Basis::QuadraticBasis);
+        TestPoissonRadial2Worker worker(grid, r0, r1, Transformation::QuadraticTransform, Basis::QuadraticBasis);
         double nrm = worker.solve();
         worker.save_vtk("poisson2.vtk");
         std::cout << grid.n_cells() << " " << nrm << std::endl;
