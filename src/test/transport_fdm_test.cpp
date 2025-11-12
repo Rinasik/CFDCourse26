@@ -317,7 +317,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
     {
         // EXPLICIT + UPWIND
         TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 0.0);
-        compute(worker, "transport1");
+        compute(worker, "transport1_E_upwind");
         double norm = worker.compute_norm2();
         std::cout << n_cells << " " << norm << std::endl;
         CHECK(norm == Approx(0.193719381).margin(1e-5));
@@ -335,7 +335,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
     {
         // IMPLICIT + UPWIND
         TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 1.0);
-        compute(worker, "transport1");
+        compute(worker, "transport1_Im_upwind");
         double norm = worker.compute_norm2();
         std::cout << n_cells << " " << norm << std::endl;
         CHECK(norm == Approx(0.2235033611).margin(1e-5));
@@ -352,12 +352,18 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
 
     {
         // CRANK-NICOLSON + MINMOD
-        double tau1 = 1e-3;
-        size_t n_cells1 = 100;
-        TestTransport1WorkerTheta<Limiter::MINMOD> worker(n_cells1, tau1, 0.5);
-        compute(worker, "transport1");
+        TestTransport1WorkerTheta<Limiter::MINMOD> worker(n_cells, tau, 0.5);
+        compute(worker, "transport1_CN_minmod");
         double norm = worker.compute_norm2();
         std::cout << n_cells << " " << norm << std::endl;
         CHECK(norm == Approx(0.0235738243).margin(1e-5));
+    }
+
+    {
+        // CRANK-NICOLSON + CENTRAL
+        TestTransport1WorkerTheta<Limiter::CENTRAL> worker(n_cells, tau, 0.5);
+        compute(worker, "transport1_CN_central");
+        double norm = worker.compute_norm2();
+        std::cout << n_cells << " " << norm << std::endl;
     }
 }
