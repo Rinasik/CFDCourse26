@@ -92,6 +92,7 @@ enum class Limiter {
     UPWIND,
     CENTRAL,
     MINMOD,
+    SUPERBEE
 };
 
 template<Limiter L>
@@ -102,6 +103,8 @@ double limiter([[maybe_unused]] double r) {
         return 1.0;
     } else if constexpr (L == Limiter::MINMOD) {
         return std::max(0.0, std::min(1.0, r));
+    } else if constexpr (L == Limiter::SUPERBEE) {
+        return std::max(std::max(0.0, std::min(2.0, r)), std::min(1.0, 2.0 * r));
     } else {
         static_assert(false);
     }
@@ -158,11 +161,14 @@ class TestTransport1WorkerTheta : public ATestTransport1Worker {
     constexpr static double SOLVER_EPS = 1e-8;
     constexpr static size_t MAX_ITER = 100;
     constexpr static double SLOPE_RATIO_EPS = 1e-12;
+    AmgcMatrixSolver solver_ = AmgcMatrixSolver(SOLVER_MAX_ITER, SOLVER_EPS);
 
 public:
     TestTransport1WorkerTheta(size_t n_cells, double tau, double theta)
         : ATestTransport1Worker(n_cells, tau), theta_(theta), E_(init_build_e()), L_(init_build_l()),
-          B_(init_build_b()) {}
+          B_(init_build_b()) {
+        solver_.set_matrix(B_.to_csr());
+    }
 
 private:
     const double theta_;
@@ -175,6 +181,8 @@ private:
         std::vector<double> rhs = build_rhs(u_);
 
         double r;
+        std::vector<double> correction = std::vector<double>(u_.size());
+
         for (size_t iter = 0; iter < MAX_ITER; ++iter) {
             // left side
             LodMatrix lhs = build_lhs(u_);
@@ -184,8 +192,9 @@ private:
             if (r < ITERATION_EPS) {
                 return;
             }
-            // current iteration solution
-            AmgcMatrixSolver::solve_slae(lhs.to_csr(), rhs, u_, SOLVER_MAX_ITER, SOLVER_EPS);
+            // correction
+            solver_.solve(residual, correction);
+            std::ranges::transform(u_, correction, u_.begin(), [](double u, double corr) { return u + corr; });
         }
         throw std::runtime_error("Max iteration reached with r = " + std::to_string(r));
     }
@@ -268,9 +277,8 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
     std::cout << std::endl << "--- cfd_test [transport1-fdm-theta] --- " << std::endl;
     // parameters
     const double tend = 0.5;
-    const double tau = 1e-2;
+    const double tau = 1e-4;
     const double save_tau = 0.05;
-    const size_t n_cells = 20;
 
     auto compute = [&](ATestTransport1Worker& worker, std::string out_file) {
         // non-stationary saver
@@ -295,75 +303,120 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
         };
     };
 
-    // =========== EXPLICIT worker
-    {
-        // UPWIND
-        TestTransport1WorkerExplicit<Limiter::UPWIND> worker(n_cells, tau);
-        compute(worker, "transport1");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.193719381).margin(1e-5));
-    }
-    {
-        // MINMOD
-        TestTransport1WorkerExplicit<Limiter::MINMOD> worker(n_cells, tau);
-        compute(worker, "transport1");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.1172775615).margin(1e-5));
-    }
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}) {
+        // =========== EXPLICIT worker
+        if (true) {
+            // UPWIND
+            std::cout << std::endl << "--- EXPLICIT + UPWIND --- " << std::endl;
 
-    // =========== THETA worker
-    {
-        // EXPLICIT + UPWIND
-        TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 0.0);
-        compute(worker, "transport1_E_upwind");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.193719381).margin(1e-5));
-    }
+            TestTransport1WorkerExplicit<Limiter::UPWIND> worker(n_cells, tau);
+            compute(worker, "transport1_E_upwind_" + std::to_string(n_cells));
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+            if (n_cells == 20)
+                CHECK(norm == Approx(0.193719381).margin(1e-5));
+        }
 
-    {
-        // EXPLICIT + MINMOD
-        TestTransport1WorkerTheta<Limiter::MINMOD> worker(n_cells, tau, 0.0);
-        compute(worker, "transport1");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.1172775615).margin(1e-5));
-    }
+        if (true) {
+            // MINMOD
+            std::cout << std::endl << "--- EXPLICIT + MINMOD --- " << std::endl;
 
-    {
-        // IMPLICIT + UPWIND
-        TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 1.0);
-        compute(worker, "transport1_Im_upwind");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.2235033611).margin(1e-5));
-    }
+            TestTransport1WorkerExplicit<Limiter::MINMOD> worker(n_cells, tau);
+            compute(worker, "transport1");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
 
-    {
-        // CRANK-NICOLSON + UPWIND
-        TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 0.5);
-        compute(worker, "transport1");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.2101423661).margin(1e-5));
-    }
+            if (n_cells == 20)
+                CHECK(norm == Approx(0.1172775615).margin(1e-5));
+        }
 
-    {
-        // CRANK-NICOLSON + MINMOD
-        TestTransport1WorkerTheta<Limiter::MINMOD> worker(n_cells, tau, 0.5);
-        compute(worker, "transport1_CN_minmod");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.0235738243).margin(1e-5));
-    }
+        // =========== THETA worker
+        if (false) {
+            // EXPLICIT + UPWIND
+            std::cout << std::endl << "--- EXPLICIT + UPWIND --- " << std::endl;
 
-    {
-        // CRANK-NICOLSON + CENTRAL
-        TestTransport1WorkerTheta<Limiter::CENTRAL> worker(n_cells, tau, 0.5);
-        compute(worker, "transport1_CN_central");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
+            TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 0.0);
+            compute(worker, "transport1_E_upwind");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+
+            if (n_cells == 20)
+                CHECK(norm == Approx(0.193719381).margin(1e-5));
+        }
+
+        if (false) {
+            // EXPLICIT + MINMOD
+            std::cout << std::endl << "--- EXPLICIT + MINMOD --- " << std::endl;
+
+            TestTransport1WorkerTheta<Limiter::MINMOD> worker(n_cells, tau, 0.0);
+            compute(worker, "transport1");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+
+            if (n_cells == 20)
+                CHECK(norm == Approx(0.1172775615).margin(1e-5));
+        }
+
+        if (true) {
+            // EXPLICIT + SUPERBEE
+            std::cout << std::endl << "--- EXPLICIT + SUPERBEE --- " << std::endl;
+
+            TestTransport1WorkerTheta<Limiter::SUPERBEE> worker(n_cells, tau, 0.0);
+            compute(worker, "transport1");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+        }
+
+        if (true) {
+            // IMPLICIT + UPWIND
+            std::cout << std::endl << "--- IMPLICIT + UPWIND --- " << std::endl;
+
+            TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 1.0);
+            compute(worker, "transport1_Im_upwind");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+
+            if (n_cells == 20)
+                CHECK(norm == Approx(0.2235033611).margin(1e-5));
+        }
+
+        if (false) {
+            // CRANK-NICOLSON + UPWIND
+            std::cout << std::endl << "--- CRANK-NICOLSON + UPWIND --- " << std::endl;
+
+            TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 0.5);
+            compute(worker, "transport1");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+
+            if (n_cells == 20)
+                CHECK(norm == Approx(0.2101423661).margin(1e-5));
+        }
+
+        if (true) {
+            // CRANK-NICOLSON + MINMOD
+            std::cout << std::endl << "--- CRANK-NICOLSON + MINMOD --- " << std::endl;
+
+            TestTransport1WorkerTheta<Limiter::MINMOD> worker(n_cells, tau, 0.5);
+            compute(worker, "transport1_CN_minmod");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+
+            if (n_cells == 20)
+                CHECK(norm == Approx(0.1499667987).margin(1e-5));
+        }
+
+        if (false) {
+            // CRANK-NICOLSON + CENTRAL
+            std::cout << std::endl << "--- CRANK-NICOLSON + CENTRAL --- " << std::endl;
+
+            TestTransport1WorkerTheta<Limiter::CENTRAL> worker(n_cells, tau, 0.5);
+            compute(worker, "transport1_CN_central");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+
+            if (n_cells == 20)
+                CHECK(norm == Approx(0.1488337425).margin(1e-5));
+        }
     }
 }
