@@ -162,6 +162,7 @@ class TestTransport1WorkerTheta : public ATestTransport1Worker {
     constexpr static double SOLVER_EPS = 1e-8;
     constexpr static size_t MAX_ITER = 100;
     constexpr static double SLOPE_RATIO_EPS = 1e-12;
+    constexpr static double EPS = 1e-15;
     AmgcMatrixSolver solver_ = AmgcMatrixSolver(SOLVER_MAX_ITER, SOLVER_EPS);
 
 public:
@@ -251,10 +252,9 @@ private:
     std::vector<double> build_rhs(const std::vector<double>& u_old) const {
         LodMatrix r2 = E_;
 
-        if (theta_ >= std::numeric_limits<double>::epsilon()) {
+        if ((1.0 - theta_) >= EPS) {
             LodMatrix r1 = LodMatrix::sum(1.0, tau_ * (1 - theta_), E_, L_);
-            LodMatrix fa = prev_antidiffusion_;
-            r2 = LodMatrix::sum(1.0, tau_ * (1 - theta_), r1, fa);
+            r2 = LodMatrix::sum(1.0, tau_ * (1 - theta_), r1, prev_antidiffusion_);
         }
 
         std::vector<double> ret = r2.mult_vec(u_old);
@@ -266,7 +266,7 @@ private:
     };
 
     LodMatrix build_lhs(const std::vector<double>& u) const {
-        if (theta_ <= std::numeric_limits<double>::epsilon())
+        if (theta_ <= EPS)
             return B_;
 
         prev_antidiffusion_ = build_antidiffusion(u);
