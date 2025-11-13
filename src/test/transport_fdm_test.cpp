@@ -1,3 +1,4 @@
+#include "cfd/debug/tictoc.hpp"
 #include "cfd/grid/grid1d.hpp"
 #include "cfd/grid/vtk.hpp"
 #include "cfd/mat/csrmat.hpp"
@@ -166,7 +167,7 @@ class TestTransport1WorkerTheta : public ATestTransport1Worker {
 public:
     TestTransport1WorkerTheta(size_t n_cells, double tau, double theta)
         : ATestTransport1Worker(n_cells, tau), theta_(theta), E_(init_build_e()), L_(init_build_l()),
-          B_(init_build_b()) {
+          B_(init_build_b()), prev_antidiffusion_(build_antidiffusion(u_)) {
         solver_.set_matrix(B_.to_csr());
     }
 
@@ -175,6 +176,7 @@ private:
     const LodMatrix E_;
     const LodMatrix L_;
     const LodMatrix B_;
+    mutable LodMatrix prev_antidiffusion_;
 
     void impl_step() override {
         // right side
@@ -247,9 +249,14 @@ private:
     }
 
     std::vector<double> build_rhs(const std::vector<double>& u_old) const {
-        LodMatrix r1 = LodMatrix::sum(1.0, tau_ * (1 - theta_), E_, L_);
-        LodMatrix fa = build_antidiffusion(u_old);
-        LodMatrix r2 = LodMatrix::sum(1.0, tau_ * (1 - theta_), r1, fa);
+        LodMatrix r2 = E_;
+
+        if (theta_ >= std::numeric_limits<double>::epsilon()) {
+            LodMatrix r1 = LodMatrix::sum(1.0, tau_ * (1 - theta_), E_, L_);
+            LodMatrix fa = prev_antidiffusion_;
+            r2 = LodMatrix::sum(1.0, tau_ * (1 - theta_), r1, fa);
+        }
+
         std::vector<double> ret = r2.mult_vec(u_old);
         // bc
         ret.front() = this->exact_solution(grid_.point(0).x);
@@ -259,8 +266,11 @@ private:
     };
 
     LodMatrix build_lhs(const std::vector<double>& u) const {
-        LodMatrix fa = build_antidiffusion(u);
-        return LodMatrix::sum(1, -tau_ * theta_, B_, fa);
+        if (theta_ <= std::numeric_limits<double>::epsilon())
+            return B_;
+
+        prev_antidiffusion_ = build_antidiffusion(u);
+        return LodMatrix::sum(1, -tau_ * theta_, B_, prev_antidiffusion_);
     }
 
     std::vector<double> compute_residual(const IMatrix& lhs, const std::vector<double>& rhs,
@@ -310,7 +320,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- EXPLICIT + UPWIND --- " << std::endl;
 
             TestTransport1WorkerExplicit<Limiter::UPWIND> worker(n_cells, tau);
-            compute(worker, "transport1_E_upwind_" + std::to_string(n_cells));
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
             if (n_cells == 20)
@@ -322,7 +332,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- EXPLICIT + MINMOD --- " << std::endl;
 
             TestTransport1WorkerExplicit<Limiter::MINMOD> worker(n_cells, tau);
-            compute(worker, "transport1");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
 
@@ -336,7 +346,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- EXPLICIT + UPWIND --- " << std::endl;
 
             TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 0.0);
-            compute(worker, "transport1_E_upwind");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
 
@@ -349,7 +359,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- EXPLICIT + MINMOD --- " << std::endl;
 
             TestTransport1WorkerTheta<Limiter::MINMOD> worker(n_cells, tau, 0.0);
-            compute(worker, "transport1");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
 
@@ -362,7 +372,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- EXPLICIT + SUPERBEE --- " << std::endl;
 
             TestTransport1WorkerTheta<Limiter::SUPERBEE> worker(n_cells, tau, 0.0);
-            compute(worker, "transport1");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
         }
@@ -372,7 +382,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- IMPLICIT + UPWIND --- " << std::endl;
 
             TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 1.0);
-            compute(worker, "transport1_Im_upwind");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
 
@@ -385,7 +395,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- CRANK-NICOLSON + UPWIND --- " << std::endl;
 
             TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 0.5);
-            compute(worker, "transport1");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
 
@@ -398,7 +408,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- CRANK-NICOLSON + MINMOD --- " << std::endl;
 
             TestTransport1WorkerTheta<Limiter::MINMOD> worker(n_cells, tau, 0.5);
-            compute(worker, "transport1_CN_minmod");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
 
@@ -411,7 +421,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << std::endl << "--- CRANK-NICOLSON + CENTRAL --- " << std::endl;
 
             TestTransport1WorkerTheta<Limiter::CENTRAL> worker(n_cells, tau, 0.5);
-            compute(worker, "transport1_CN_central");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
 
@@ -419,4 +429,56 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
                 CHECK(norm == Approx(0.1488337425).margin(1e-5));
         }
     }
+}
+
+TEST_CASE("Transport 1D solver, time measurement", "[transport1-fdm-time-measurement]") {
+    const double tend = 0.5;
+    const double tau = 1e-4;
+
+    auto compute = [&](ATestTransport1Worker& worker) {
+        while (worker.current_time() < tend - 1e-6) {
+            // solve problem
+            worker.step();
+        };
+    };
+
+    // EXPLICIT + UPWIND
+    cfd::dbg::Tic("EXPLICIT/UPWIND");
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000, 2000}) {
+        if (true) {
+            TestTransport1WorkerExplicit<Limiter::UPWIND> worker(n_cells, tau);
+            compute(worker);
+        }
+    }
+    cfd::dbg::FinReport("EXPLICIT/UPWIND");
+
+    // EXPLICIT + UPWIND
+    cfd::dbg::Tic("EXPLICIT/UPWIND_Theta");
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000, 2000}) {
+        if (true) {
+            TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 0.0);
+            compute(worker);
+        }
+    }
+    cfd::dbg::FinReport("EXPLICIT/UPWIND_Theta");
+
+    // IMPLICIT + UPWIND
+    cfd::dbg::Tic("IMPLICIT/UPWIND");
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000, 2000}) {
+        if (true) {
+            TestTransport1WorkerTheta<Limiter::UPWIND> worker(n_cells, tau, 1.0);
+            compute(worker);
+        }
+    }
+    cfd::dbg::FinReport("IMPLICIT/UPWIND");
+
+    // CRANK-NICOLSON + CENTRAL
+    cfd::dbg::Tic("CRANK-NICOLSON/CENTRAL");
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000, 2000}) {
+        if (true) {
+            TestTransport1WorkerTheta<Limiter::CENTRAL> worker(n_cells, tau, 0.5);
+            compute(worker);
+        }
+    }
+    cfd::dbg::FinReport("CRANK-NICOLSON/CENTRAL");
 }
