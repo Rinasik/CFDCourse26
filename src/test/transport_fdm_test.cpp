@@ -117,6 +117,50 @@ double limiter([[maybe_unused]] double r) {
 // Explicit transport 1D solver
 ///////////////////////////////////////////////////////////////////////////////
 
+struct TridiagMatrix {
+    size_t size;
+    std::vector<double> lower; // size N
+    std::vector<double> main;  // size N
+    std::vector<double> upper; // size N
+
+    TridiagMatrix(size_t n) : size(n), lower(size, 0.0), main(size, 0.0), upper(size, 0.0) {}
+
+    std::vector<double> mult_vec(const std::vector<double>& x) const {
+        const size_t n = x.size();
+        std::vector<double> r(n);
+
+        r[0] = main[0] * x[0] + upper[0] * x[1];
+        for (size_t i = 1; i < n - 1; ++i) {
+            r[i] = lower[i] * x[i - 1] + main[i] * x[i] + upper[i] * x[i + 1];
+        }
+        r[n - 1] = lower[n - 1] * x[n - 2] + main[n - 1] * x[n - 1];
+
+        return r;
+    }
+
+    double mult_vec_p(size_t i, const std::vector<double>& x) const {
+        const size_t n = x.size();
+        double val = main[i] * x[i];
+        if (i > 0)
+            val += lower[i] * x[i - 1];
+        if (i < n - 1)
+            val += upper[i] * x[i + 1];
+        return val;
+    }
+
+    static TridiagMatrix sum(double a, double b, const TridiagMatrix& A, const TridiagMatrix& B) {
+        TridiagMatrix r(A.size);
+
+        for (size_t i = 0; i < A.size; ++i) {
+            r.lower[i] = a * A.lower[i] + b * B.lower[i];
+            r.main[i] = a * A.main[i] + b * B.main[i];
+            r.upper[i] = a * A.upper[i] + b * B.upper[i];
+        }
+
+        return r;
+    }
+};
+
 namespace {
 
 template<Limiter L>
@@ -162,33 +206,40 @@ class TestTransport1WorkerTheta : public ATestTransport1Worker {
     constexpr static double SOLVER_EPS = 1e-8;
     constexpr static size_t MAX_ITER = 100;
     constexpr static double SLOPE_RATIO_EPS = 1e-12;
-    constexpr static double EPS = 1e-15;
-    AmgcMatrixSolver solver_ = AmgcMatrixSolver(SOLVER_MAX_ITER, SOLVER_EPS);
 
 public:
     TestTransport1WorkerTheta(size_t n_cells, double tau, double theta)
-        : ATestTransport1Worker(n_cells, tau), theta_(theta), E_(init_build_e()), L_(init_build_l()),
-          B_(init_build_b()), prev_antidiffusion_(build_antidiffusion(u_)) {
-        solver_.set_matrix(B_.to_csr());
+        : ATestTransport1Worker(n_cells, tau), theta_(theta),
+          is_theta_zero_(theta_ <= std::numeric_limits<double>::epsilon()),
+          is_theta_not_one_(1.0 - theta_ > std::numeric_limits<double>::epsilon()), E_(init_build_e()),
+          L_(init_build_l()), R1_(TridiagMatrix::sum(1.0, tau_ * (1 - theta_), E_, L_)), B_(init_build_b()),
+          prev_antidiffusion_(build_antidiffusion(u_)) {
+        correction_ = std::vector<double>(u_.size(), 0.0);
     }
 
 private:
     const double theta_;
-    const LodMatrix E_;
-    const LodMatrix L_;
-    const LodMatrix B_;
-    mutable LodMatrix prev_antidiffusion_;
+    const bool is_theta_zero_;
+    const bool is_theta_not_one_;
+
+    const TridiagMatrix E_;
+    const TridiagMatrix L_;
+    const TridiagMatrix R1_;
+
+    const TridiagMatrix B_;
+    mutable TridiagMatrix prev_antidiffusion_;
+
+    std::vector<double> correction_;
 
     void impl_step() override {
         // right side
         std::vector<double> rhs = build_rhs(u_);
 
         double r;
-        std::vector<double> correction = std::vector<double>(u_.size());
 
         for (size_t iter = 0; iter < MAX_ITER; ++iter) {
             // left side
-            LodMatrix lhs = build_lhs(u_);
+            TridiagMatrix lhs = build_lhs(u_);
             // residual and exit condition
             std::vector<double> residual = compute_residual(lhs, rhs, u_);
             r = compute_norm2(residual);
@@ -196,39 +247,52 @@ private:
                 return;
             }
             // correction
-            solver_.solve(residual, correction);
-            std::ranges::transform(u_, correction, u_.begin(), [](double u, double corr) { return u + corr; });
+            for (size_t j = 0; j < u_.size(); ++j) {
+                correction_[j] = residual[j];
+            }
+            for (size_t i = 0; i < 2; ++i) {
+                for (size_t j = 0; j < u_.size(); ++j) {
+                    correction_[j] += (residual[j] - B_.mult_vec_p(j, correction_)) / B_.main[j];
+                }
+            }
+            for (size_t j = 0; j < u_.size(); ++j) {
+                u_[j] = u_[j] + correction_[j];
+            }
         }
+
         throw std::runtime_error("Max iteration reached with r = " + std::to_string(r));
     }
 
-    LodMatrix init_build_e() const {
-        LodMatrix ret(grid_.n_points());
-        for (size_t i = 0; i < ret.n_rows(); ++i) {
-            ret.set_value(i, i, 1.0);
+    TridiagMatrix init_build_e() const {
+        TridiagMatrix e(grid_.n_points());
+
+        for (size_t i = 0; i < e.size; ++i) {
+            e.main[i] = 1.0;
         }
-        return ret;
+        return e;
     };
 
-    LodMatrix init_build_l() const {
-        LodMatrix ret(grid_.n_points());
-        for (size_t i = 1; i < ret.n_rows(); ++i) {
-            ret.set_value(i, i, -1.0 / h_);
-            ret.set_value(i, i - 1, 1.0 / h_);
+    TridiagMatrix init_build_l() const {
+        TridiagMatrix l(grid_.n_points());
+
+        for (size_t i = 1; i < l.size - 1; ++i) {
+            l.main[i] = -1.0 / h_;
+            l.lower[i] = 1.0 / h_;
         }
-        return ret;
+
+        return l;
     };
 
-    LodMatrix init_build_b() const {
-        auto ret = LodMatrix::sum(1.0, -tau_ * theta_, E_, L_);
+    TridiagMatrix init_build_b() const {
+        auto b = TridiagMatrix::sum(1.0, -tau_ * theta_, E_, L_);
         // bc
-        ret.set_unit_row(0);
-        ret.set_unit_row(grid_.n_points() - 1);
-        return ret;
+        b.main[0] = 1;
+        b.main[grid_.n_points() - 1] = 1;
+        return b;
     };
 
-    LodMatrix build_antidiffusion(const std::vector<double>& u) const {
-        LodMatrix ret(grid_.n_points());
+    TridiagMatrix build_antidiffusion(const std::vector<double>& u) const {
+        TridiagMatrix ad(grid_.n_points());
 
         // F(r)
         std::vector<double> lim_values(grid_.n_points(), 0.0);
@@ -241,20 +305,19 @@ private:
         }
 
         for (size_t i = 1; i < grid_.n_points() - 1; ++i) {
-            ret.set_value(i, i, (lim_values[i] + lim_values[i - 1]) / 2.0 / h_);
-            ret.set_value(i, i - 1, -(lim_values[i - 1]) / 2.0 / h_);
-            ret.set_value(i, i + 1, -(lim_values[i]) / 2.0 / h_);
+            ad.lower[i] = -(lim_values[i - 1]) / 2.0 / h_;
+            ad.main[i] = (lim_values[i] + lim_values[i - 1]) / 2.0 / h_;
+            ad.upper[i] = -(lim_values[i]) / 2.0 / h_;
         }
 
-        return ret;
+        return ad;
     }
 
     std::vector<double> build_rhs(const std::vector<double>& u_old) const {
-        LodMatrix r2 = E_;
+        TridiagMatrix r2 = E_;
 
-        if ((1.0 - theta_) >= EPS) {
-            LodMatrix r1 = LodMatrix::sum(1.0, tau_ * (1 - theta_), E_, L_);
-            r2 = LodMatrix::sum(1.0, tau_ * (1 - theta_), r1, prev_antidiffusion_);
+        if (is_theta_not_one_) {
+            r2 = TridiagMatrix::sum(1.0, tau_ * (1 - theta_), R1_, prev_antidiffusion_);
         }
 
         std::vector<double> ret = r2.mult_vec(u_old);
@@ -265,15 +328,15 @@ private:
         return ret;
     };
 
-    LodMatrix build_lhs(const std::vector<double>& u) const {
-        if (theta_ <= EPS)
+    TridiagMatrix build_lhs(const std::vector<double>& u) const {
+        if (is_theta_zero_)
             return B_;
 
         prev_antidiffusion_ = build_antidiffusion(u);
-        return LodMatrix::sum(1, -tau_ * theta_, B_, prev_antidiffusion_);
+        return TridiagMatrix::sum(1, -tau_ * theta_, B_, prev_antidiffusion_);
     }
 
-    std::vector<double> compute_residual(const IMatrix& lhs, const std::vector<double>& rhs,
+    std::vector<double> compute_residual(const TridiagMatrix& lhs, const std::vector<double>& rhs,
                                          const std::vector<double>& u) const {
         std::vector<double> ret(u.size());
         std::ranges::transform(rhs, lhs.mult_vec(u), ret.begin(), [](double f, double au) { return f - au; });
