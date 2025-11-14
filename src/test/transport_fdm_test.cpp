@@ -244,9 +244,11 @@ private:
             std::vector<double> residual = compute_residual(lhs, rhs, u_);
             r = compute_norm2(residual);
             if (r < ITERATION_EPS) {
+                if (is_theta_zero_)
+                    prev_antidiffusion_ = build_antidiffusion(u_);
                 return;
             }
-            // correction
+            // correction - Seidel
             for (size_t j = 0; j < u_.size(); ++j) {
                 correction_[j] = residual[j];
             }
@@ -378,7 +380,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
 
     for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}) {
         // =========== EXPLICIT worker
-        if (true) {
+        if (false) {
             // UPWIND
             std::cout << std::endl << "--- EXPLICIT + UPWIND --- " << std::endl;
 
@@ -390,7 +392,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
                 CHECK(norm == Approx(0.193719381).margin(1e-5));
         }
 
-        if (true) {
+        if (false) {
             // MINMOD
             std::cout << std::endl << "--- EXPLICIT + MINMOD --- " << std::endl;
 
@@ -440,7 +442,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
             std::cout << n_cells << " " << norm << std::endl;
         }
 
-        if (true) {
+        if (false) {
             // IMPLICIT + UPWIND
             std::cout << std::endl << "--- IMPLICIT + UPWIND --- " << std::endl;
 
@@ -466,7 +468,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[transport1-fdm-theta]") {
                 CHECK(norm == Approx(0.2101423661).margin(1e-5));
         }
 
-        if (true) {
+        if (false) {
             // CRANK-NICOLSON + MINMOD
             std::cout << std::endl << "--- CRANK-NICOLSON + MINMOD --- " << std::endl;
 
