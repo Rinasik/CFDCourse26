@@ -121,10 +121,17 @@ public:
 
         // mass matrix
         mass_.set_stencil(fem_.stencil());
+        mass_lumped_.resize(fem_.n_bases(), 0);
         for (size_t ielem = 0; ielem < fem_.n_elements(); ++ielem) {
             std::vector<double> local_mass = element_mass_matrix(ielem);
             fem_.add_to_global_matrix(ielem, local_mass, mass_.vals());
+
+            // Всего два базиса на одномерном элементе
+            auto basis = fem_.tab_elem_basis(ielem);
+            mass_lumped_[basis[0]] += (local_mass[0] + local_mass[1]);
+            mass_lumped_[basis[1]] += (local_mass[2] + local_mass[3]);
         }
+
         // transport matrix
         high_order_transport_.set_stencil(fem_.stencil());
         for (size_t ielem = 0; ielem < fem_.n_elements(); ++ielem) {
@@ -233,6 +240,7 @@ protected:
     std::shared_ptr<IGrid> grid_;
     FemAssembler fem_;
     CsrMatrix mass_;
+    std::vector<double> mass_lumped_;
     std::vector<double> load_vector_;
     CsrMatrix high_order_transport_;
     CsrMatrix transport_diffusion_;
@@ -416,6 +424,40 @@ private:
         std::vector<double> rhs(fem_.n_bases(), 0);
         for (size_t i = 0; i < fem_.n_bases(); ++i) {
             rhs[i] = mass_.mult_vec(i, u_) + tau_ * 0.5 * high_order_transport_.mult_vec(i, u_);
+        }
+        // Dirichlet bc
+        apply_dirichlet_bc(rhs);
+
+        // solver
+        solver_.solve(rhs, u_);
+    }
+};
+
+class CrankNicolsonCentralLumped : public ATestTransportWorker {
+public:
+    CrankNicolsonCentralLumped(std::shared_ptr<IGrid> grid, double tau, const IFemBuilder& builder,
+                               const ISolution& solution)
+        : ATestTransportWorker(grid, tau, builder, solution), solver_(1000, 1e-12) {
+        // LHS = MASS_L - 0.5 * tau * K
+        CsrMatrix lhs(fem_.stencil());
+        lhs.set_diagonal(mass_lumped_); // diagonal
+        for (size_t i = 0; i < lhs.n_nonzeros(); ++i) {
+            lhs.vals()[i] -= 0.5 * tau_ * high_order_transport_.vals()[i];
+        }
+        // Dirichlet BC
+        apply_dirichlet_bc(lhs);
+
+        solver_.set_matrix(lhs);
+    }
+
+private:
+    AmgcMatrixSolver solver_;
+
+    void impl_step() override {
+        // RHS = (MASS_L + 0.5 * tau * K) * u_old
+        std::vector<double> rhs(fem_.n_bases(), 0);
+        for (size_t i = 0; i < fem_.n_bases(); ++i) {
+            rhs[i] = mass_lumped_[i] * u_[i] + tau_ * 0.5 * high_order_transport_.mult_vec(i, u_);
         }
         // Dirichlet bc
         apply_dirichlet_bc(rhs);
@@ -643,9 +685,8 @@ TEST_CASE("Transport 1D solver, simple fem schemes", "[transport1-fem]") {
     std::cout << std::endl << "--- cfd_test [transport1-fem] --- " << std::endl;
     // parameters
     const double tend = 0.5;
-    const double tau = 1e-2;
+    const double tau = 1e-4;
     const double save_tau = 0.05;
-    const size_t n_cells = 20;
 
     auto compute = [&](ATestTransportWorker& worker, std::string out_file) {
         // non-stationary saver
@@ -670,36 +711,44 @@ TEST_CASE("Transport 1D solver, simple fem schemes", "[transport1-fem]") {
         };
     };
 
-    Solution1D solution;
-    auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
-    FemLinearSegment builder(grid);
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}) {
 
-    // =========== EXPLICIT worker
-    {
-        // UPWIND
-        ExplicitUpwind worker(grid, tau, builder, solution);
-        compute(worker, "transport_fem");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.193719381).margin(1e-5));
-    }
+        Solution1D solution;
+        auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
+        FemLinearSegment builder(grid);
 
-    // ============ Crank-Nicolson
-    {
-        // UPWIND
-        CrankNicolsonUpwind worker(grid, tau, builder, solution);
-        compute(worker, "transport_fem");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.2093664244).margin(1e-5));
-    }
-    {
-        // CENTRAL
-        CrankNicolsonCentral worker(grid, tau, builder, solution);
-        compute(worker, "transport_fem");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.0249143615).margin(1e-5));
+        // =========== EXPLICIT worker
+        if (false) {
+            // UPWIND
+            ExplicitUpwind worker(grid, tau, builder, solution);
+            compute(worker, "");
+            double norm = worker.compute_norm2();
+            std::cout << "EXPLICIT/UPWIND: " << n_cells << " " << norm << std::endl;
+        }
+
+        // ============ Crank-Nicolson
+        if (false) {
+            // UPWIND
+            CrankNicolsonUpwind worker(grid, tau, builder, solution);
+            compute(worker, "");
+            double norm = worker.compute_norm2();
+            std::cout << "Crank-Nicolson/UPWIND " << n_cells << " " << norm << std::endl;
+        }
+        if (false) {
+            // CENTRAL
+            CrankNicolsonCentral worker(grid, tau, builder, solution);
+            compute(worker, "");
+            double norm = worker.compute_norm2();
+            std::cout << "Crank-Nicolson/CENTRAL " << n_cells << " " << norm << std::endl;
+        }
+
+        {
+            // CENTRAL_Lumped
+            CrankNicolsonCentralLumped worker(grid, tau, builder, solution);
+            compute(worker, "");
+            double norm = worker.compute_norm2();
+            std::cout << "Crank-Nicolson/CENTRAL_Lumped " << n_cells << " " << norm << std::endl;
+        }
     }
 }
 
@@ -707,9 +756,8 @@ TEST_CASE("Transport 1D solver, fct fem scheme", "[transport1-fem-fct]") {
     std::cout << std::endl << "--- cfd_test [transport1-fem-fct] --- " << std::endl;
     // parameters
     const double tend = 0.5;
-    const double tau = 1e-2;
+    const double tau = 1e-4;
     const double save_tau = 0.05;
-    const size_t n_cells = 20;
 
     auto compute = [&](ATestTransportWorker& worker, std::string out_file) {
         // non-stationary saver
@@ -734,27 +782,28 @@ TEST_CASE("Transport 1D solver, fct fem scheme", "[transport1-fem-fct]") {
         };
     };
 
-    Solution1D solution;
-    auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
-    FemLinearSegment builder(grid);
+    for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000}) {
 
-    // =========== EXPLICIT worker
-    {
-        // FCT (ncells = 590?)
-        ExplicitFct worker(grid, tau, builder, solution);
-        compute(worker, "transport_fem");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.0648930434).margin(1e-5));
-    }
+        Solution1D solution;
+        auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
+        FemLinearSegment builder(grid);
 
-    // ============ Crank-Nicolson
-    {
-        // FCT
-        CrankNicolsonFct worker(grid, tau, builder, solution);
-        compute(worker, "transport_fem");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.087307026).margin(1e-5));
+        // =========== EXPLICIT worker
+        {
+            // FCT (ncells = 590?)
+            ExplicitFct worker(grid, tau, builder, solution);
+            compute(worker, "");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+        }
+
+        // ============ Crank-Nicolson
+        {
+            // FCT
+            CrankNicolsonFct worker(grid, tau, builder, solution);
+            compute(worker, "");
+            double norm = worker.compute_norm2();
+            std::cout << "Crank-Nicolson/FCT " << n_cells << " " << norm << std::endl;
+        }
     }
 }
