@@ -969,24 +969,42 @@ TEST_CASE("Transport 2D solver, fct fem scheme", "[transport2-fem-fct]") {
         };
     };
 
-    Solution1D solution;
-    const std::string gridfn = test_directory_file("trigrid_500.vtk");
-    auto grid = std::make_shared<UnstructuredGrid2D>(UnstructuredGrid2D::vtk_read(gridfn, true));
-    FemLinearTriangle builder(grid);
-    // =========== EXPLICIT worker
-    {
-        ExplicitFct worker(grid, tau, builder, solution);
-        compute(worker, "");
-        double norm = worker.compute_norm2();
-        std::cout << grid->n_cells() << " " << norm << std::endl;
-    }
+    for (size_t cells_on_axes: {
+             10,
+             20,
+             50,
+             100,
+             200,
+             500,
+         }) {
 
-    // ============ Crank-Nicolson
-    {
-        // FCT
-        CrankNicolsonFct worker(grid, tau, builder, solution);
-        compute(worker, "");
-        double norm = worker.compute_norm2();
-        std::cout << "Crank-Nicolson/FCT " << grid->n_cells() << " " << norm << std::endl;
+        Solution1D solution;
+        const std::string gridfn = test_directory_file("trigrid/trigrid_" + std::to_string(cells_on_axes) + ".vtk");
+        auto grid = std::make_shared<UnstructuredGrid2D>(UnstructuredGrid2D::vtk_read(gridfn, true));
+        FemLinearTriangle builder(grid);
+        // =========== EXPLICIT worker
+        {
+            ExplicitFct worker(grid, tau, builder, solution);
+            if (cells_on_axes == 20) {
+                compute(worker, "EXPLICIT_Upwind_400");
+
+            } else
+                compute(worker, "");
+            double norm = worker.compute_norm2();
+            std::cout << grid->n_cells() << " " << norm << std::endl;
+        }
+
+        // ============ Crank-Nicolson
+        {
+            // LinearizedFCT
+            CrankNicolsonLinearizedFCT worker(grid, tau, builder, solution);
+            if (cells_on_axes == 20) {
+                compute(worker, "Crank-Nicolson_LinearizedFCT_400");
+
+            } else
+                compute(worker, "");
+            double norm = worker.compute_norm2();
+            std::cout << "Crank-Nicolson/LinearizedFCT " << grid->n_cells() << " " << norm << std::endl;
+        }
     }
 }
