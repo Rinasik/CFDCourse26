@@ -111,6 +111,51 @@ private:
     std::shared_ptr<Grid1D> grid_;
 };
 
+//////////////////////////////////////
+// FemLinearTriangle
+//////////////////////////////////////
+class FemLinearTriangle : public IFemBuilder {
+public:
+    FemLinearTriangle(std::shared_ptr<UnstructuredGrid2D> grid) : grid_(grid) {}
+
+    FemAssembler build() const override {
+        size_t n_bases = grid_->n_points();
+        std::vector<FemElement> elements;
+        std::vector<std::vector<size_t>> tab_elem_basis;
+
+        // elements
+        for (size_t icell = 0; icell < grid_->n_cells(); ++icell) {
+            auto ipoints = grid_->tab_cell_point(icell);
+
+            if (grid_->tab_cell_point(icell).size() != 3) {
+                // only triangle grid is allowed
+                _THROW_NOT_IMP_;
+            }
+            Point p0 = grid_->point(ipoints[0]);
+            Point p1 = grid_->point(ipoints[1]);
+            Point p2 = grid_->point(ipoints[2]);
+
+            auto geom = std::make_shared<TriangleLinearGeometry>(p0, p1, p2);
+            auto basis = std::make_shared<TriangleLinearBasis>();
+            auto quad = quadrature_triangle_gauss3();
+            FemElement elem{geom, basis, quad};
+
+            elements.push_back(elem);
+            std::vector<size_t> tab = ipoints;
+            tab_elem_basis.push_back(tab);
+        }
+
+        return FemAssembler(n_bases, elements, tab_elem_basis);
+    }
+
+    std::vector<size_t> boundary_bases() const override {
+        return grid_->boundary_points();
+    }
+
+private:
+    std::shared_ptr<UnstructuredGrid2D> grid_;
+};
+
 ///////////////////////////////////////////////////////////
 // BasicWorker
 ///////////////////////////////////////////////////////////
@@ -393,6 +438,52 @@ TEST_CASE("SUPG 1d", "[transport1-supg]") {
     Solution1D solution;
     auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
     FemLinearSegment builder(grid);
+    for (double stab_coef: std::initializer_list<double>{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1,
+                                                         1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0}) {
+        // Crank-Nicolson
+        ThetaSupg worker(grid, tau, stab_coef, 0.5, builder, solution);
+        compute(worker, "transport_supg");
+        double norm2 = worker.compute_norm2();
+        double norm_osc = worker.compute_norm_osc();
+
+        std::cout << stab_coef << " " << norm2 << " " << norm_osc << std::endl;
+    }
+}
+
+TEST_CASE("SUPG 2d", "[transport2-supg]") {
+    std::cout << std::endl << "--- cfd_test [transport2-supg] --- " << std::endl;
+    // parameters
+    const double tend = 0.5;
+    const double save_tau = 0.05;
+    const double tau = 2 * 1e-2;
+    const size_t n_cells = 50;
+
+    auto compute = [&](ATestTransportWorker& worker, std::string out_file) {
+        // non-stationary saver
+        std::unique_ptr<VtkUtils::TimeSeriesWriter> writer;
+        if (!out_file.empty()) {
+            writer = std::make_unique<VtkUtils::TimeSeriesWriter>(out_file);
+            writer->set_time_step(save_tau);
+            std::string out_filename = writer->add(0);
+            worker.save_vtk(out_filename);
+        }
+
+        while (worker.current_time() < tend - 1e-6) {
+            // solve problem
+            worker.step();
+
+            // export solution to vtk
+            if (writer) {
+                if (auto fn = writer->add(worker.current_time()); !fn.empty()) {
+                    worker.save_vtk(fn);
+                }
+            }
+        };
+    };
+
+    Solution2D solution;
+    auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
+    FemLinearTriangle builder(grid);
     for (double stab_coef: std::initializer_list<double>{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1,
                                                          1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0}) {
         // Crank-Nicolson
