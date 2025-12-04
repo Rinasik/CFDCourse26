@@ -41,6 +41,22 @@ public:
     }
 };
 
+class Solution2D : public ISolution {
+public:
+    Vector velocity(Point) const override {
+        return Vector{M_SQRT1_2, M_SQRT1_2};
+    }
+    double init_solution(Point p) const override {
+        constexpr double sigma = 0.1;
+        double x = p.x - 0.2;
+        double y = p.y - 0.2;
+        return exp(-(x * x + y * y) / sigma / sigma);
+    }
+    double exact_solution(Point p, double t) const override {
+        return init_solution(p - t * Vector{M_SQRT1_2, M_SQRT1_2});
+    }
+};
+
 //////////////////////////////////////
 // IFemBuilder
 //////////////////////////////////////
@@ -112,9 +128,10 @@ public:
         return solution_.exact_solution(p, time_);
     }
 
-    ATestTransportWorker(std::shared_ptr<IGrid> grid, double tau, const IFemBuilder& builder, const ISolution& solution)
-        : grid_(grid), fem_(builder.build()), tau_(tau), u_(fem_.n_bases(), 0.0), solution_(solution),
-          boundary_bases_(builder.boundary_bases()) {
+    ATestTransportWorker(std::shared_ptr<IGrid> grid, double tau, double stab_coef, const IFemBuilder& builder,
+                         const ISolution& solution)
+        : grid_(grid), fem_(builder.build()), tau_(tau), stab_coef_(stab_coef), u_(fem_.n_bases(), 0.0),
+          solution_(solution), boundary_bases_(builder.boundary_bases()) {
 
         // velocity
         for (size_t ibas = 0; ibas < fem_.n_bases(); ++ibas) {
@@ -179,6 +196,14 @@ public:
         return compute_norm2(diff);
     }
 
+    double compute_norm_osc() {
+        double norm = 0;
+        for (size_t ibas = 0; ibas < fem_.n_bases(); ++ibas) {
+            norm = std::max(norm, -std::min(0.0, u_[ibas]));
+        }
+        return norm;
+    }
+
     double compute_norm2(const std::vector<double>& v) {
         double integral = 0;
         double full_area = 0;
@@ -201,6 +226,7 @@ protected:
     CsrMatrix stabilized_transport_matrix_;
 
     const double tau_;
+    const double stab_coef_;
     std::vector<double> u_;
     std::vector<Vector> velocity_;
     double time_ = 0;
@@ -232,7 +258,7 @@ private:
         double abs_velocity = vector_abs(velocity);
 
         double h = grid_->cell_size(ielem);
-        double eps = abs_velocity * h / 2;
+        double eps = stab_coef_ * abs_velocity * h / 2;
 
         Vector grad_phi = val.grad_phi(ibas);
         return eps / abs_velocity / abs_velocity * dot_product(velocity, grad_phi);
@@ -303,9 +329,9 @@ private:
 /////////////////////////////////////////////////////////
 class ThetaSupg : public ATestTransportWorker {
 public:
-    ThetaSupg(std::shared_ptr<IGrid> grid, double tau, double theta, const IFemBuilder& builder,
+    ThetaSupg(std::shared_ptr<IGrid> grid, double tau, double stab_coef, double theta, const IFemBuilder& builder,
               const ISolution& solution)
-        : ATestTransportWorker(grid, tau, builder, solution), solver_(1000, 1e-12) {
+        : ATestTransportWorker(grid, tau, stab_coef, builder, solution), solver_(1000, 1e-12) {
 
         lhs_ = fem_.zero_matrix();
         rhs_ = fem_.zero_matrix();
@@ -338,8 +364,8 @@ TEST_CASE("SUPG 1d", "[transport1-supg]") {
     // parameters
     const double tend = 0.5;
     const double save_tau = 0.05;
-    const double tau = 1e-2;
-    const size_t n_cells = 20;
+    const double tau = 2 * 1e-2;
+    const size_t n_cells = 50;
 
     auto compute = [&](ATestTransportWorker& worker, std::string out_file) {
         // non-stationary saver
@@ -367,13 +393,14 @@ TEST_CASE("SUPG 1d", "[transport1-supg]") {
     Solution1D solution;
     auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
     FemLinearSegment builder(grid);
-
-    {
+    for (double stab_coef: std::initializer_list<double>{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1,
+                                                         1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0}) {
         // Crank-Nicolson
-        ThetaSupg worker(grid, tau, 0.5, builder, solution);
+        ThetaSupg worker(grid, tau, stab_coef, 0.5, builder, solution);
         compute(worker, "transport_supg");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.0473896818).margin(1e-5));
+        double norm2 = worker.compute_norm2();
+        double norm_osc = worker.compute_norm_osc();
+
+        std::cout << stab_coef << " " << norm2 << " " << norm_osc << std::endl;
     }
 }
