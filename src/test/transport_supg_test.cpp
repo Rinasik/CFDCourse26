@@ -34,7 +34,9 @@ public:
     }
     double init_solution(Point p) const override {
         constexpr double sigma = 0.1;
-        return exp(-p.x * p.x / sigma / sigma);
+        double x = p.x - 0.2;
+
+        return exp(-x * x / sigma / sigma);
     }
     double exact_solution(Point p, double t) const override {
         return init_solution(p - t * Vector{1});
@@ -409,7 +411,7 @@ TEST_CASE("SUPG 1d", "[transport1-supg]") {
     // parameters
     const double tend = 0.5;
     const double save_tau = 0.05;
-    const double tau = 2 * 1e-2;
+    const double tau = 4 * 1e-3;
     const size_t n_cells = 50;
 
     auto compute = [&](ATestTransportWorker& worker, std::string out_file) {
@@ -442,7 +444,7 @@ TEST_CASE("SUPG 1d", "[transport1-supg]") {
                                                          1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0}) {
         // Crank-Nicolson
         ThetaSupg worker(grid, tau, stab_coef, 0.5, builder, solution);
-        compute(worker, "transport_supg");
+        compute(worker, "1d_v1_С=02_k=2");
         double norm2 = worker.compute_norm2();
         double norm_osc = worker.compute_norm_osc();
 
@@ -455,8 +457,7 @@ TEST_CASE("SUPG 2d", "[transport2-supg]") {
     // parameters
     const double tend = 0.5;
     const double save_tau = 0.05;
-    const double tau = 2 * 1e-2;
-    const size_t n_cells = 50;
+    const double tau = 4 * 1e-3;
 
     auto compute = [&](ATestTransportWorker& worker, std::string out_file) {
         // non-stationary saver
@@ -482,16 +483,28 @@ TEST_CASE("SUPG 2d", "[transport2-supg]") {
     };
 
     Solution2D solution;
-    auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
+    const std::string gridfn = test_directory_file("trigrid_2500.vtk");
+    auto grid = std::make_shared<UnstructuredGrid2D>(UnstructuredGrid2D::vtk_read(gridfn, true));
     FemLinearTriangle builder(grid);
+
+    std::ofstream fout("output.txt");
+
     for (double stab_coef: std::initializer_list<double>{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1,
                                                          1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0}) {
         // Crank-Nicolson
         ThetaSupg worker(grid, tau, stab_coef, 0.5, builder, solution);
-        compute(worker, "transport_supg");
+        compute(worker, "2d_v1_С=02_k=2");
         double norm2 = worker.compute_norm2();
         double norm_osc = worker.compute_norm_osc();
 
         std::cout << stab_coef << " " << norm2 << " " << norm_osc << std::endl;
+
+        std::ostringstream ss;
+        ss << stab_coef << " " << norm2 << " " << norm_osc;
+
+        std::string line = ss.str();
+        std::replace(line.begin(), line.end(), '.', ',');
+
+        fout << line << "\n";
     }
 }
