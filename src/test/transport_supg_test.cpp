@@ -4,6 +4,7 @@
 #include "cfd/grid/grid1d.hpp"
 #include "cfd/grid/unstructured_grid2d.hpp"
 #include "cfd/grid/vtk.hpp"
+#include "cfd/mat/algebraic_bc.hpp"
 #include "cfd/mat/csrmat.hpp"
 #include "cfd/mat/matrix_iter.hpp"
 #include "cfd/mat/sparse_matrix_solver.hpp"
@@ -34,7 +35,10 @@ public:
     }
     double init_solution(Point p) const override {
         constexpr double sigma = 0.1;
-        double x = p.x - 0.2;
+        double x = fabs(fmod(p.x, 1.0));
+
+        if (x > 0.5)
+            return exp(-(1 - x) * (1 - x) / sigma / sigma);
 
         return exp(-x * x / sigma / sigma);
     }
@@ -389,6 +393,7 @@ public:
         }
 
         apply_dirichlet_bc(lhs_);
+        // algebraic_bc_periodic({{0, grid_->n_points() - 1}}, lhs_);
         solver_.set_matrix(lhs_);
     }
 
@@ -399,7 +404,10 @@ private:
 
     void impl_step() override {
         std::vector<double> f = rhs_.mult_vec(u_);
+
         apply_dirichlet_bc(f);
+        // algebraic_bc_periodic({{0, grid_->n_points() - 1}}, f);
+
         solver_.solve(f, u_);
     }
 };
@@ -414,6 +422,8 @@ TEST_CASE("SUPG 1d", "[transport1-supg]") {
     const double tau = 4 * 1e-3;
     const size_t n_cells = 50;
 
+    std::ofstream fout("output.txt");
+
     auto compute = [&](ATestTransportWorker& worker, std::string out_file) {
         // non-stationary saver
         std::unique_ptr<VtkUtils::TimeSeriesWriter> writer;
@@ -427,6 +437,19 @@ TEST_CASE("SUPG 1d", "[transport1-supg]") {
         while (worker.current_time() < tend - 1e-6) {
             // solve problem
             worker.step();
+
+            double norm2 = worker.compute_norm2();
+            double norm_osc = worker.compute_norm_osc();
+
+            std::cout << " " << norm2 << " " << norm_osc << std::endl;
+
+            std::ostringstream ss;
+            ss << worker.current_time() << " " << norm2 << " " << norm_osc;
+
+            std::string line = ss.str();
+            std::replace(line.begin(), line.end(), '.', ',');
+
+            fout << line << "\n";
 
             // export solution to vtk
             if (writer) {
@@ -440,15 +463,24 @@ TEST_CASE("SUPG 1d", "[transport1-supg]") {
     Solution1D solution;
     auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
     FemLinearSegment builder(grid);
-    for (double stab_coef: std::initializer_list<double>{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1,
-                                                         1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0}) {
+
+    for (double stab_coef: std::initializer_list<double>{0.0, 1.0}) {
         // Crank-Nicolson
         ThetaSupg worker(grid, tau, stab_coef, 0.5, builder, solution);
-        compute(worker, "1d_v1_С=02_k=2");
+        compute(worker, "");
+
         double norm2 = worker.compute_norm2();
         double norm_osc = worker.compute_norm_osc();
 
-        std::cout << stab_coef << " " << norm2 << " " << norm_osc << std::endl;
+        std::cout << " " << norm2 << " " << norm_osc << std::endl;
+
+        std::ostringstream ss;
+        ss << worker.current_time() << " " << norm2 << " " << norm_osc;
+
+        std::string line = ss.str();
+        std::replace(line.begin(), line.end(), '.', ',');
+
+        fout << line << "\n";
     }
 }
 
@@ -457,7 +489,9 @@ TEST_CASE("SUPG 2d", "[transport2-supg]") {
     // parameters
     const double tend = 0.5;
     const double save_tau = 0.05;
-    const double tau = 4 * 1e-3;
+    const double tau = 1e-2;
+
+    std::ofstream fout("output.txt");
 
     auto compute = [&](ATestTransportWorker& worker, std::string out_file) {
         // non-stationary saver
@@ -472,6 +506,19 @@ TEST_CASE("SUPG 2d", "[transport2-supg]") {
         while (worker.current_time() < tend - 1e-6) {
             // solve problem
             worker.step();
+
+            double norm2 = worker.compute_norm2();
+            double norm_osc = worker.compute_norm_osc();
+
+            std::cout << " " << norm2 << " " << norm_osc << std::endl;
+
+            std::ostringstream ss;
+            ss << worker.current_time() << " " << norm2 << " " << norm_osc;
+
+            std::string line = ss.str();
+            std::replace(line.begin(), line.end(), '.', ',');
+
+            fout << line << "\n";
 
             // export solution to vtk
             if (writer) {
@@ -487,24 +534,12 @@ TEST_CASE("SUPG 2d", "[transport2-supg]") {
     auto grid = std::make_shared<UnstructuredGrid2D>(UnstructuredGrid2D::vtk_read(gridfn, true));
     FemLinearTriangle builder(grid);
 
-    std::ofstream fout("output.txt");
-
-    for (double stab_coef: std::initializer_list<double>{0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1,
-                                                         1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0}) {
+    for (double stab_coef: std::initializer_list<double>{
+             0.0,
+             1,
+         }) {
         // Crank-Nicolson
         ThetaSupg worker(grid, tau, stab_coef, 0.5, builder, solution);
-        compute(worker, "2d_v1_С=02_k=2");
-        double norm2 = worker.compute_norm2();
-        double norm_osc = worker.compute_norm_osc();
-
-        std::cout << stab_coef << " " << norm2 << " " << norm_osc << std::endl;
-
-        std::ostringstream ss;
-        ss << stab_coef << " " << norm2 << " " << norm_osc;
-
-        std::string line = ss.str();
-        std::replace(line.begin(), line.end(), '.', ',');
-
-        fout << line << "\n";
+        compute(worker, "");
     }
 }
