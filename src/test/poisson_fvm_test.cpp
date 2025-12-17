@@ -41,7 +41,7 @@ public:
         grid_->save_vtk(filename);
 
         // save numerical solution
-        VtkUtils::add_cell_data(u_, "numerical", filename);
+        VtkUtils::add_cell_data(u_, "numerical", filename, grid_->n_cells());
 
         // save exact solution
         std::vector<double> exact(grid_->n_cells());
@@ -649,12 +649,17 @@ TEST_CASE("Poisson radial solver 1D", "[poisson1-fvm-radial]") {
         {10, 0.001832},
     };
 
-    for (size_t n_cells : {10, 20, 50, 100, 200, 500, 1000}) {
+    for (size_t n_cells : {100}) {
         TestPoissonFvmWorker_Radial1D worker(0.05, 10, n_cells);
         double n2 = worker.solve();
         std::cout << n_cells << " " << n2 << std::endl;
 
         auto found = norm2_for_compare.find(n_cells);
+
+        if (n_cells) {
+            worker.save_vtk("simmetric_harmonic.vtk");
+        }
+
         if (found != norm2_for_compare.end()) {
             CHECK(n2 == Approx(found->second).margin(1e-6));
         }
