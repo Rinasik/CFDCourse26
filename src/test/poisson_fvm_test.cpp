@@ -655,11 +655,6 @@ TEST_CASE("Poisson radial solver 1D", "[poisson1-fvm-radial]") {
         std::cout << n_cells << " " << n2 << std::endl;
 
         auto found = norm2_for_compare.find(n_cells);
-
-        if (n_cells) {
-            worker.save_vtk("simmetric_harmonic.vtk");
-        }
-
         if (found != norm2_for_compare.end()) {
             CHECK(n2 == Approx(found->second).margin(1e-6));
         }
