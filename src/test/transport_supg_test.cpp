@@ -200,10 +200,12 @@ public:
             std::vector<double> local = element_load_vector(ielem);
             fem_.add_to_global_vector(ielem, local, load_vector_);
         }
-        // stabilized mass
+        // mass matrix
         stabilized_mass_matrix_.set_stencil(fem_.stencil());
         for (size_t ielem = 0; ielem < fem_.n_elements(); ++ielem) {
-            std::vector<double> local = element_stabilized_mass_matrix(ielem);
+            // std::vector<double> local = element_stabilized_mass_matrix(ielem);
+            std::vector<double> local = element_mass_matrix(ielem);
+
             fem_.add_to_global_matrix(ielem, local, stabilized_mass_matrix_.vals());
         }
         // stabilized transport
@@ -308,7 +310,20 @@ private:
         Vector velocity = val.interpolate(vel_vec);
         double abs_velocity = vector_abs(velocity);
 
+        // double min_proj = std::numeric_limits<double>::max(), max_proj = std::numeric_limits<double>::lowest();
+
+        // for (size_t ipoint: grid_->tab_cell_point(ielem)) {
+        //     Point p = grid_->point(ipoint);
+        //     double proj = dot_product(p, velocity) / abs_velocity;
+
+        // min_proj = std::min(min_proj, proj);
+        // max_proj = std::max(max_proj, proj);
+        // }
+
+        // double h = max_proj - min_proj;
+
         double h = grid_->cell_size(ielem);
+
         double eps = stab_coef_ * abs_velocity * h / 2;
 
         Vector grad_phi = val.grad_phi(ibas);
@@ -351,26 +366,76 @@ private:
         return el.quadrature->integrate(fun);
     }
 
-    std::vector<double> element_stabilized_transport_matrix(size_t ielem) const {
+    std::vector<double> element_mass_matrix(size_t ielem) const {
         const FemElement& el = fem_.element(ielem);
 
-        auto fun = [&](Point p) -> std::vector<double> {
+        auto fun = [&el](Point p) -> std::vector<double> {
             const size_t n = el.basis->size();
-            const std::vector<Vector> element_velocity = fem_.local_vector(ielem, velocity_);
-
             std::vector<double> ret(n * n, 0.0);
             auto val = FemElementValue(&el, p);
 
             for (size_t ibas = 0; ibas < n; ++ibas) {
+                for (size_t jbas = 0; jbas <= ibas; ++jbas) {
+                    const size_t k1 = ibas * n + jbas;
+                    ret[k1] = val.phi(ibas) * val.phi(jbas) * val.modj();
+                    if (ibas != jbas) {
+                        const size_t k2 = jbas * n + ibas;
+                        ret[k2] = ret[k1];
+                    }
+                }
+            }
+
+            return ret;
+        };
+
+        return el.quadrature->integrate(fun);
+    }
+
+    std::vector<double> element_stabilized_transport_matrix(size_t ielem) const {
+        const FemElement& el = fem_.element(ielem);
+
+        // auto fun = [&](Point p) -> std::vector<double> {
+        //     const size_t n = el.basis->size();
+        //     const std::vector<Vector> element_velocity = fem_.local_vector(ielem, velocity_);
+
+        // std::vector<double> ret(n * n, 0.0);
+        // auto val = FemElementValue(&el, p);
+
+        // for (size_t ibas = 0; ibas < n; ++ibas) {
+        //     for (size_t jbas = 0; jbas < n; ++jbas) {
+        //         const size_t k1 = ibas * n + jbas;
+        //         Vector vel = val.interpolate(element_velocity);
+        //         Vector g2 = val.grad_phi(jbas);
+        //         ret[k1] = -dot_product(vel, g2) * (val.phi(ibas) + stab(ielem, ibas, val)) * val.modj();
+        //     }
+        // }
+        // return ret;
+        // };
+
+        auto fun = [&](Point p) -> std::vector<double> {
+            const size_t n = el.basis->size();
+            std::vector<double> ret(n * n, 0.0);
+            auto val = FemElementValue(&el, p);
+            // velocity
+            const std::vector<Vector> element_velocity = fem_.local_vector(ielem, velocity_);
+            Vector vel = val.interpolate(element_velocity);
+            double abs_velocity = vector_abs(vel);
+            // compute eps
+            double h = grid_->cell_size(ielem);
+            double eps = abs_velocity * h / 2;
+            for (size_t ibas = 0; ibas < n; ++ibas) {
                 for (size_t jbas = 0; jbas < n; ++jbas) {
                     const size_t k1 = ibas * n + jbas;
-                    Vector vel = val.interpolate(element_velocity);
+                    Vector g1 = val.grad_phi(ibas);
                     Vector g2 = val.grad_phi(jbas);
-                    ret[k1] = -dot_product(vel, g2) * (val.phi(ibas) + stab(ielem, ibas, val)) * val.modj();
+                    // -vel * nabla(phi_j) * phi_i - transport
+                    // -eps * nabla(phi_j) * nabla(phi_i) - stabilized stiffness
+                    ret[k1] = (-dot_product(vel, g2) * val.phi(ibas) - eps * dot_product(g1, g2)) * val.modj();
                 }
             }
             return ret;
         };
+
         return el.quadrature->integrate(fun);
     }
 };
@@ -489,7 +554,7 @@ TEST_CASE("SUPG 2d", "[transport2-supg]") {
     // parameters
     const double tend = 0.5;
     const double save_tau = 0.05;
-    const double tau = 1e-2;
+    const double tau = 4 * 1e-3;
 
     std::ofstream fout("output.txt");
 
@@ -535,11 +600,11 @@ TEST_CASE("SUPG 2d", "[transport2-supg]") {
     FemLinearTriangle builder(grid);
 
     for (double stab_coef: std::initializer_list<double>{
-             0.0,
+             // 0.0,
              1,
          }) {
         // Crank-Nicolson
         ThetaSupg worker(grid, tau, stab_coef, 0.5, builder, solution);
-        compute(worker, "");
+        compute(worker, "2d_v3_С=02_k=1.vtk");
     }
 }
