@@ -984,12 +984,8 @@ TEST_CASE("Transport 2D solver, fct fem scheme", "[transport2-fem-fct]") {
         FemLinearTriangle builder(grid);
         // =========== EXPLICIT worker
         {
-            ExplicitFct worker(grid, tau, builder, solution);
-            if (cells_on_axes == 20) {
-                compute(worker, "EXPLICIT_Upwind_400");
-
-            } else
-                compute(worker, "");
+            ExplicitUpwind worker(grid, tau, builder, solution);
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << grid->n_cells() << " " << norm << std::endl;
         }
@@ -998,11 +994,7 @@ TEST_CASE("Transport 2D solver, fct fem scheme", "[transport2-fem-fct]") {
         {
             // LinearizedFCT
             CrankNicolsonLinearizedFCT worker(grid, tau, builder, solution);
-            if (cells_on_axes == 20) {
-                compute(worker, "Crank-Nicolson_LinearizedFCT_400");
-
-            } else
-                compute(worker, "");
+            compute(worker, "");
             double norm = worker.compute_norm2();
             std::cout << "Crank-Nicolson/LinearizedFCT " << grid->n_cells() << " " << norm << std::endl;
         }
