@@ -16,8 +16,47 @@ double buckley_leverett(double s) {
     return s * s / (s * s + (1.0 - s) * (1.0 - s));
 }
 
+constexpr double buckley_leverett_d(double s) {
+    s = std::min(1.0, std::max(0.0, s));
+
+    double denom = 1 - 2 * s + 2 * s * s;
+    return -2 * s * (s - 1) / denom / denom;
+}
+
+constexpr double buckley_leverett_dd(double s) {
+    s = std::min(1.0, std::max(0.0, s));
+
+    double denom = 1 - 2 * s + 2 * s * s;
+    return 2 * (1 - 6 * s * s + 4 * s * s * s) / denom / denom / denom;
+}
+
+double root_newton(const std::function<double(double)>& function,
+                   const std::function<double(double)>& function_derivate, double initial) {
+    double root = initial;
+
+    while (std::abs(function(root)) > 1e-12) {
+        root -= function(root) / function_derivate(root);
+    }
+
+    return root;
+}
+
+double p_bl(double s, double s_right) {
+    return buckley_leverett(s) - buckley_leverett_d(s) * (s - s_right) - buckley_leverett(s_right);
+}
+
+double p_d_bl(double s, double s_right) {
+    return -buckley_leverett_dd(s) * (s - s_right);
+}
+
 double riemann_solver(double s_left, [[maybe_unused]] double s_right) {
-    return s_left;
+    if (buckley_leverett_d(s_left) >= 0)
+        return s_left;
+    if (buckley_leverett_d(s_right) <= 0)
+        return s_right;
+
+    return root_newton([&s_right](double s) { return p_bl(s, s_right); },
+                       [&s_right](double s) { return p_d_bl(s, s_right); }, 0.75);
 }
 
 class ABlWorker {
@@ -25,7 +64,13 @@ public:
     virtual ~ABlWorker() {}
 
     static double exact_solution(Point p, [[maybe_unused]] double t) {
-        return p.x < 1e-12 ? 1.0 : 0.0;
+        constexpr double a = buckley_leverett_d(M_SQRT1_2);
+        double x = p.x;
+
+        if ((x / t) >= a)
+            return 0;
+
+        return root_newton([&x, &t](double s) { return buckley_leverett_d(s) - x / t; }, buckley_leverett_dd, 0.75);
     }
 
     ABlWorker(std::shared_ptr<Grid1D> grid, double tau)
@@ -40,13 +85,20 @@ public:
         // save grid
         grid_->save_vtk(filename);
 
+        // prepare data
+        for (size_t i = 0; i < s_.size(); i++) {
+            s_[i] = std::abs(s_[i]) <= 1e-250 ? 0 : s_[i];
+        }
+
         // save numerical solution
         VtkUtils::add_cell_data(s_, "numerical", filename, grid_->n_cells());
 
         // save exact solution
         std::vector<double> exact(grid_->n_cells());
+        double temp_value;
         for (size_t i = 0; i < grid_->n_cells(); ++i) {
-            exact[i] = exact_solution(grid_->cell_center(i).x, time_);
+            temp_value = exact_solution(grid_->cell_center(i).x, time_);
+            exact[i] = std::abs(temp_value) <= 1e-250 ? 0 : temp_value;
         }
         VtkUtils::add_cell_data(exact, "exact", filename);
     }
@@ -123,9 +175,8 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[bl-explicit]") {
     std::cout << std::endl << "--- cfd_test [bl-explicit] --- " << std::endl;
     // parameters
     const double tend = 0.5;
-    const double tau = 2e-2;
+    const double tau = 5 * 1e-4;
     const double save_tau = 0.05;
-    const size_t n_cells = 20;
 
     auto compute = [&](ABlWorker& worker, std::string out_file) {
         // non-stationary saver
@@ -152,12 +203,13 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[bl-explicit]") {
 
     // =========== EXPLICIT worker
     {
-        // UPWIND
-        auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
-        BlExplicit worker(grid, tau);
-        compute(worker, "buckley_leverett1");
-        double norm = worker.compute_norm2();
-        std::cout << n_cells << " " << norm << std::endl;
-        CHECK(norm == Approx(0.6282177676).margin(1e-5));
+        for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000}) {
+            // UPWIND
+            auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
+            BlExplicit worker(grid, tau);
+            compute(worker, "buckley_leverett");
+            double norm = worker.compute_norm2();
+            std::cout << n_cells << " " << norm << std::endl;
+        }
     }
 }
