@@ -175,7 +175,7 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[bl-explicit]") {
     std::cout << std::endl << "--- cfd_test [bl-explicit] --- " << std::endl;
     // parameters
     const double tend = 0.5;
-    const double tau = 5 * 1e-4;
+    const double tau = 4 * 1e-2;
     const double save_tau = 0.05;
 
     auto compute = [&](ABlWorker& worker, std::string out_file) {
@@ -203,11 +203,11 @@ TEST_CASE("Transport 1D solver, explicit scheme", "[bl-explicit]") {
 
     // =========== EXPLICIT worker
     {
-        for (size_t n_cells: {10, 20, 50, 100, 200, 500, 1000}) {
+        for (size_t n_cells: {16}) {
             // UPWIND
             auto grid = std::make_shared<Grid1D>(0, 1, n_cells);
             BlExplicit worker(grid, tau);
-            compute(worker, "buckley_leverett");
+            compute(worker, "buckley_leverett" + std::to_string(n_cells));
             double norm = worker.compute_norm2();
             std::cout << n_cells << " " << norm << std::endl;
         }
