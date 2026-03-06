@@ -40,6 +40,8 @@ struct CylinderFvmWorker {
     void init_time_step();
     double init_step();
 
+    std::pair<double, double> get_drag_lift_coefs();
+
     size_t vec_size() const {
         return collocations_.size();
     }
@@ -89,8 +91,8 @@ private:
     std::vector<double> compute_p(const AmgcMatrixSolver& solver, const std::vector<double>& un_face) const;
     std::vector<double> compute_dn_face(const std::vector<double>& x, const std::vector<double>& y) const;
     std::vector<double> compute_un_face(const std::vector<double>& u, const std::vector<double>& v) const;
-    std::vector<double> compute_un_face_rhie_chow(const std::vector<double>& u_star,
-                                                  const std::vector<double>& v_star) const;
+    [[maybe_unused]] std::vector<double> compute_un_face_rhie_chow(const std::vector<double>& u_star,
+                                                                   const std::vector<double>& v_star) const;
 
     void gather_boundary_collocations();
 };
@@ -153,6 +155,33 @@ void CylinderFvmWorker::gather_boundary_collocations() {
             bi.cyl.push_back(icolloc);
         }
     }
+}
+
+std::pair<double, double> CylinderFvmWorker::get_drag_lift_coefs() {
+    double form_drag = 0, viscousity_drag = 0, viscousity_lift = 0, form_lift = 0;
+
+    for (size_t icolloc: boundary_info_.cyl) {
+        size_t iface = collocations_.face_index(icolloc); // индекс граничной грани
+        double pbnd = p_[icolloc];                        // давление на грани
+        Vector n = grid_.face_normal(iface);              // нормаль к грани.
+        double dudn = df_dn_computer_.compute(iface, u_); // dudn
+        double dvdn = df_dn_computer_.compute(iface, v_); // dvdn
+        if (grid_.tab_face_cell(iface)[0] == INVALID_INDEX) {
+            // сеточная нормаль смотрит внутрь. Развернём все направленные данные
+            n *= -1;
+            dudn *= -1;
+            dvdn *= -1;
+        }
+        double face_area = grid_.face_area(iface);
+
+        form_drag += 2 * pbnd * n.x * face_area;
+        form_lift += 2 * pbnd * n.y * face_area;
+
+        viscousity_drag -= 2 / Re_ * dudn * face_area;
+        viscousity_lift -= 2 / Re_ * dvdn * face_area;
+    }
+
+    return std::make_pair(form_drag + viscousity_drag, viscousity_lift + form_lift);
 }
 
 void CylinderFvmWorker::initialize_saver(std::string stem, double save_time_step) {
@@ -490,7 +519,7 @@ TEST_CASE("Cylinder 2D, FVM-SIMPLE algorithm", "[cylinder-fvm]") {
     // problem parameters
     double Re = 100;
     double time_step = 0.05;
-    double end_time = 2.0;
+    double end_time = 100.0;
     size_t max_piso_iters = 10;
     double piso_eps = 1e-3;
 
