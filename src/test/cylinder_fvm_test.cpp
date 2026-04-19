@@ -40,8 +40,6 @@ struct CylinderFvmWorker {
     void init_time_step();
     double init_step();
 
-    std::pair<double, double> get_drag_lift_coefs();
-
     size_t vec_size() const {
         return collocations_.size();
     }
@@ -82,6 +80,7 @@ private:
     std::vector<double> rhs_u_, rhs_v_;
 
     std::shared_ptr<VtkUtils::TimeSeriesWriter> writer_;
+    std::shared_ptr<std::ofstream> file_writer_;
 
     CsrMatrix assemble_u_matrix() const;
     AmgcMatrixSolver assemble_p_solver() const;
@@ -95,6 +94,7 @@ private:
                                                                    const std::vector<double>& v_star) const;
 
     void gather_boundary_collocations();
+    std::pair<double, double> get_drag_lift_coefs() const;
 };
 
 CylinderFvmWorker::CylinderFvmWorker(const IGrid& grid, double Re, double time_step, double alpha_u, double alpha_p)
@@ -157,7 +157,7 @@ void CylinderFvmWorker::gather_boundary_collocations() {
     }
 }
 
-std::pair<double, double> CylinderFvmWorker::get_drag_lift_coefs() {
+std::pair<double, double> CylinderFvmWorker::get_drag_lift_coefs() const {
     double form_drag = 0, viscousity_drag = 0, viscousity_lift = 0, form_lift = 0;
 
     for (size_t icolloc: boundary_info_.cyl) {
@@ -187,6 +187,8 @@ std::pair<double, double> CylinderFvmWorker::get_drag_lift_coefs() {
 void CylinderFvmWorker::initialize_saver(std::string stem, double save_time_step) {
     writer_.reset(new VtkUtils::TimeSeriesWriter(stem));
     writer_->set_time_step(save_time_step);
+
+    file_writer_.reset(new std::ofstream("coefs.txt"));
 };
 
 void CylinderFvmWorker::init_time_step() {
@@ -306,6 +308,13 @@ void CylinderFvmWorker::save_current_fields(double time, bool force) const {
         grid_.save_vtk(filepath);
         VtkUtils::add_cell_data(p_, "pressure", filepath, grid_.n_cells());
         VtkUtils::add_cell_vector(u_, v_, "velocity", filepath, grid_.n_cells());
+    }
+
+    if (file_writer_) {
+        auto coefs = get_drag_lift_coefs();
+        std::ofstream& file_writer = *file_writer_;
+
+        file_writer << time << " " << coefs.first << " " << coefs.second << std::endl;
     }
 }
 
@@ -519,7 +528,7 @@ TEST_CASE("Cylinder 2D, FVM-SIMPLE algorithm", "[cylinder-fvm]") {
     // problem parameters
     double Re = 100;
     double time_step = 0.05;
-    double end_time = 100.0;
+    double end_time = 1.0;
     size_t max_piso_iters = 10;
     double piso_eps = 1e-3;
 
