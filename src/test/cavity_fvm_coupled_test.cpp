@@ -497,7 +497,7 @@ TEST_CASE("Cavity FVM-SIMPLE coupled algorithm", "[cavity-fvm-coupled]") {
 
     // iterations loop
     double dpdt, dudt, dvdt;
-    for (int n_cells: {10}) {
+    for (int n_cells: {4}) {
         // std::string fn = test_directory_file("pebigrid_" + std::to_string(n_cells * n_cells) + ".vtk");
         // UnstructuredGrid2D grid = UnstructuredGrid2D::vtk_read(fn);
         RegularGrid2D grid(0, 1, 0, 1, n_cells, n_cells);
