@@ -180,6 +180,8 @@ CavityFvmCoupledWorker::CavityFvmCoupledWorker(const IGrid& grid, double Re, dou
 
     CsrMatrix Bu = assemble_block_matrix(vec_size(), vec_size(), {{&A, nullptr, &B2}});
     CsrMatrix Bv = assemble_block_matrix(vec_size(), vec_size(), {{nullptr, &A, &B1}});
+    compute_d(Bu, Bv);
+
     CsrMatrix Bcontinuity;
 
     {
@@ -249,7 +251,6 @@ CavityFvmCoupledWorker::CavityFvmCoupledWorker(const IGrid& grid, double Re, dou
         Bcontinuity = assemble_block_matrix(vec_size(), vec_size(), {{&C0, &C1, &C2}});
     }
 
-    compute_d(Bu, Bv);
     mat_ = assemble_block_matrix(vec_size(), 3 * vec_size(), {{&Bu}, {&Bv}, {&Bcontinuity}});
     slv_.set_matrix(mat_);
 
@@ -497,7 +498,7 @@ TEST_CASE("Cavity FVM-SIMPLE coupled algorithm", "[cavity-fvm-coupled]") {
 
     // iterations loop
     double dpdt, dudt, dvdt;
-    for (int n_cells: {4}) {
+    for (int n_cells: {30}) {
         // std::string fn = test_directory_file("pebigrid_" + std::to_string(n_cells * n_cells) + ".vtk");
         // UnstructuredGrid2D grid = UnstructuredGrid2D::vtk_read(fn);
         RegularGrid2D grid(0, 1, 0, 1, n_cells, n_cells);
