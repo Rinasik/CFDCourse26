@@ -1,8 +1,8 @@
 from hybmeshpack import hmscript as hm
 import math
 
-N = 1000
-output_name = "pebigrid.vtk"
+N = 900
+output_name = "pebigrid_900.vtk"
 
 step = math.sqrt(1.4 / N)
 c1 = hm.add_rect_contour([0, 0], [1, 1])
