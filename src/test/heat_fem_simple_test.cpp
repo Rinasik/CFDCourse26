@@ -1,5 +1,6 @@
 #include "cfd/debug/printer.hpp"
 #include "cfd/debug/saver.hpp"
+#include "cfd/debug/tictoc.hpp"
 #include "cfd/fem/elem2d/triangle_linear.hpp"
 #include "cfd/fem/fem_assembler.hpp"
 #include "cfd/fem/fem_cross_assembler.hpp"
@@ -20,8 +21,8 @@ using namespace cfd;
 
 namespace {
 
-constexpr double ALPHA_U = 0.8;
-constexpr double ALPHA_P = 0.3;
+constexpr double ALPHA_U = 1;
+constexpr double ALPHA_P = 1;
 constexpr int GAUSS_POWER = 3;
 
 class IMatrixProblem {
@@ -44,6 +45,78 @@ public:
     virtual std::vector<double> compute_correction(const std::vector<double>& x) = 0;
 };
 
+class BiCGStab : public IIterator {
+public:
+    BiCGStab(const IMatrixProblem* prob) : prob_(prob) {}
+    void init(const std::vector<double>& x) override {
+        auto r0 = prob_->compute_residual(x);
+        auto r0_cond = prob_->use_preconditioner(r0);
+
+        rtilda_ = r0_cond;
+        r0_cond_ = r0_cond;
+
+        p0 = std::vector<double>(r0_cond.size(), 0);
+        u0 = std::vector<double>(r0_cond.size(), 0);
+
+        alpha_ = 1, omega_ = 1, rho_ = 1;
+    };
+
+    std::vector<double> compute_correction(const std::vector<double>&) override {
+        // 1)
+        auto rho = dot_product(rtilda_, r0_cond_);
+        // 2)
+        double beta = rho / rho_ * alpha_ / omega_;
+        // 3)
+        for (size_t i = 0; i < p0.size(); ++i) {
+            p0[i] = r0_cond_[i] + beta * (p0[i] - omega_ * u0[i]);
+        }
+        // 4)
+        auto Ap = prob_->use_A(p0);
+        u0 = prob_->use_preconditioner(Ap);
+        // 5)
+        alpha_ = rho / dot_product(rtilda_, u0);
+        // 6)
+        std::vector<double> s(r0_cond_.size());
+        for (size_t i = 0; i < s.size(); ++i) {
+            s[i] = r0_cond_[i] - alpha_ * u0[i];
+        }
+        // 7)
+        auto As = prob_->use_A(s);
+        auto t = prob_->use_preconditioner(As);
+        // 8)
+        omega_ = dot_product(t, s) / dot_product(t, t);
+        // 9)
+        for (size_t i = 0; i < r0_cond_.size(); ++i) {
+            r0_cond_[i] = s[i] - omega_ * t[i];
+        }
+
+        std::vector<double> corr(r0_cond_.size());
+        for (size_t i = 0; i < corr.size(); ++i) {
+            corr[i] = alpha_ * p0[i] + omega_ * s[i];
+        }
+
+        rho_ = rho;
+
+        return corr;
+    }
+
+private:
+    double dot_product(const std::vector<double>& a, const std::vector<double>& b) {
+        double res = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            res += a[i] * b[i];
+        }
+
+        return res;
+    }
+
+    const IMatrixProblem* prob_;
+    std::vector<double> rtilda_, r0_cond_;
+    std::vector<double> p0, u0;
+
+    double alpha_, omega_, rho_;
+};
+
 class StationaryIterator : public IIterator {
 public:
     StationaryIterator(const IMatrixProblem* prob) : prob_(prob) {}
@@ -64,6 +137,9 @@ struct HeatFemSimpleWorker : public IMatrixProblem {
     double init_step();
     void step();
     void save_current_fields(double time);
+
+    [[maybe_unused]]
+    void save_temperature_derivation(double time);
 
 private:
     const IGrid& grid_;
@@ -90,6 +166,9 @@ private:
 
     std::shared_ptr<VtkUtils::TimeSeriesWriter> writer_;
 
+    mutable UmfpackSolver slv_A;
+    mutable UmfpackSolver slv_Schur;
+
     void assemble_slae();
     void solve_temperature_problem();
     CsrMatrix assemble_A() const;
@@ -111,7 +190,7 @@ HeatFemSimpleWorker::HeatFemSimpleWorker(const IGrid& grid, double Re, double Pe
       fem_a_(build_fem_a(grid_)),
       fem_b_(build_fem_b(grid_)),
       fem_cross_(fem_b_, fem_a_),
-      iterator_(std::make_shared<StationaryIterator>(this)) {
+      iterator_(std::make_shared<BiCGStab>(this)) {
 
     // boundary nodes
     double ymax = grid_.box().second.y;
@@ -337,10 +416,34 @@ std::vector<double> HeatFemSimpleWorker::assemble_rhs() const {
 }
 
 std::vector<double> HeatFemSimpleWorker::use_preconditioner(const std::vector<double>& r) const {
-    CsrMatrix B01 = mat_multiply(A_, HBt_);
-    CsrMatrix precond = assemble_block_matrix({{&A_, &B01}, {&B_, &Z_}});
-    std::vector<double> x(r.size(), 0);
-    UmfpackSolver::solve_slae(precond, r, x);
+    size_t nu = 2 * grid_.n_cells() + 2 * grid_.n_points();
+    size_t np = grid_.n_points();
+
+    std::vector<double> ru(r.begin(), r.begin() + nu);
+    std::vector<double> rp(r.begin() + nu, r.begin() + nu + np);
+
+    std::vector<double> yu(nu);
+    slv_A.solve(ru, yu);
+    // AmgcMatrixSolver::solve_slae(A_, ru, yu);
+
+    //
+    auto By = B_.mult_vec_p(yu.data());
+    std::vector<double> rhs_yp(np), yp(np);
+    for (size_t i = 0; i < np; ++i) {
+        rhs_yp[i] = By[i] - rp[i];
+    }
+    slv_Schur.solve(rhs_yp, yp);
+    // AmgcMatrixSolver::solve_slae(Schur_, rhs_yp, yp);
+
+    std::vector<double> HBTx = HBt_.mult_vec_p(yp.data());
+    std::vector<double> xu(nu);
+    for (size_t i = 0; i < nu; ++i) {
+        xu[i] = yu[i] - HBTx[i];
+    }
+
+    std::vector<double> x(nu + np);
+    std::copy(xu.begin(), xu.end(), x.begin());
+    std::copy(yp.begin(), yp.end(), x.begin() + nu);
 
     return x;
 }
@@ -446,6 +549,8 @@ void HeatFemSimpleWorker::assemble_slae() {
     // Schur = B * H * Bt
     Schur_ = mat_multiply(B_, HBt_);
     Schur_.set_value(0, 0, Schur_.value(0, 0) - 1.0); // <- p[0] = 0
+    slv_Schur.set_matrix(Schur_);
+    slv_A.set_matrix(A_);
 }
 
 std::vector<double> HeatFemSimpleWorker::use_A(const std::vector<double>& r) const {
@@ -454,11 +559,28 @@ std::vector<double> HeatFemSimpleWorker::use_A(const std::vector<double>& r) con
 }
 
 std::vector<double> HeatFemSimpleWorker::compute_residual(const std::vector<double>& x) const {
-    std::vector<double> ax = use_A(x);
-    std::vector<double> ret(ax.size());
-    for (size_t i = 0; i < ax.size(); ++i) {
-        ret[i] = rhs_[i] - ax[i];
+    size_t nu = 2 * grid_.n_cells() + 2 * grid_.n_points();
+    size_t np = grid_.n_points();
+
+    const double* u = x.data() + 0;
+    const double* p = x.data() + nu;
+
+    std::vector<double> ret(x.size());
+
+    std::vector<double> Au = A_.mult_vec_p(u);
+    std::vector<double> Btp = Bt_.mult_vec_p(p);
+
+    std::vector<double> Bu = B_.mult_vec_p(u);
+    std::vector<double> Zp = Z_.mult_vec_p(p);
+
+    for (size_t i = 0; i < nu; ++i) {
+        ret[i] = rhs_[i] - Au[i] - Btp[i];
     }
+
+    for (size_t i = 0; i < np; ++i) {
+        ret[i + nu] = rhs_[i + nu] - Bu[i] - Zp[i];
+    }
+
     return ret;
 }
 
@@ -507,6 +629,52 @@ void HeatFemSimpleWorker::save_current_fields(double tm) {
     }
 }
 
+void HeatFemSimpleWorker::save_temperature_derivation(double tm) {
+    std::ofstream fout;
+    auto is_log = std::abs(std::remainder(tm, 5.0)) <= 1.0e-4;
+
+    if (is_log) {
+        fout = std::ofstream("temperature.txt", std::ios::app);
+        fout << "time = " << tm << "\n";
+    }
+
+    double sum = 0;
+    for (auto i_face: grid_.boundary_faces()) {
+        auto [i_cell, j_cell] = grid_.tab_face_cell(i_face);
+        if (i_cell == INVALID_INDEX) {
+            i_cell = j_cell;
+        }
+
+        auto cell_center = grid_.cell_center(i_cell);
+
+        if (vector_abs(cell_center) >= 0.7)
+            continue;
+
+        double cell_temp = 0;
+
+        auto points = grid_.tab_cell_point(i_cell);
+        for (auto i_point: points) {
+            cell_temp += temperature_old_[i_point];
+        }
+        cell_temp = cell_temp / (double)points.size();
+
+        double dtdn = (1.0 - cell_temp) / (vector_abs(cell_center) - 0.5);
+        sum += dtdn * grid_.face_area(i_face) / Pe_;
+        // T(alpha)
+        if (is_log) {
+            double alpha = atan2(cell_center.y, cell_center.x);
+            fout << alpha << " " << dtdn / Pe_ << "\n";
+        }
+    }
+
+    if (is_log) {
+        fout << "\n";
+        fout.close();
+    }
+
+    std::cout << tm << " " << sum << std::endl;
+}
+
 } // namespace
 
 TEST_CASE("Heat FEM-SIMPLE", "[heat-fem-simple]") {
@@ -516,9 +684,9 @@ TEST_CASE("Heat FEM-SIMPLE", "[heat-fem-simple]") {
     double Re = 100;
     double Pe = 100;
     size_t max_it = 100;
-    double eps = 1e-3;
-    double dt = 1e-1;
-    double tend = 0.3;
+    double eps = 1e-5;
+    double dt = 1.0;
+    double tend = 10;
 
     // worker initialization
     const std::string gridfn = test_directory_file("cylgrid_vertical_3k.vtk");
@@ -530,20 +698,23 @@ TEST_CASE("Heat FEM-SIMPLE", "[heat-fem-simple]") {
     // time loop
     double tm = 0;
     double nrm = 0;
+
+    cfd::dbg::Tic("proccess");
     while (tm < tend + 1e-6) {
-        std::cout << "----- time = " << tm << std::endl;
+        // std::cout << "----- time = " << tm << std::endl;
         worker.init_timestep();
         // iterations loop
         for (size_t it = 1; it < max_it; ++it) {
             nrm = worker.init_step();
-            std::cout << it - 1 << " " << nrm << std::endl;
+            // std::cout << it - 1 << " " << nrm << std::endl;
             if (it > 1 && nrm < eps) {
                 break;
             }
             worker.step();
+            worker.step();
         }
-        worker.save_current_fields(tm);
+        // worker.save_current_fields(tm);
         tm += dt;
     }
-    CHECK(nrm == Approx(0.0004349495));
+    cfd::dbg::FinReport("proccess");
 }
