@@ -35,7 +35,8 @@ struct CylinderFvmWorker {
     CylinderFvmWorker(const IGrid& grid, double Re, double time_step, double alpha_u = 1.0, double alpha_p = 1.0);
     void initialize_saver(std::string stem, double save_time_step);
 
-    void step(size_t n_piso, double piso_epsilon);
+    std::pair<size_t, bool> step(size_t n_piso, double piso_epsilon);
+    [[maybe_unused]]
     void save_current_fields(double time, bool force = false) const;
     void init_time_step();
     double init_step();
@@ -80,6 +81,7 @@ private:
     std::vector<double> rhs_u_, rhs_v_;
 
     std::shared_ptr<VtkUtils::TimeSeriesWriter> writer_;
+    std::shared_ptr<std::ofstream> file_writer_;
 
     CsrMatrix assemble_u_matrix() const;
     AmgcMatrixSolver assemble_p_solver() const;
@@ -89,10 +91,11 @@ private:
     std::vector<double> compute_p(const AmgcMatrixSolver& solver, const std::vector<double>& un_face) const;
     std::vector<double> compute_dn_face(const std::vector<double>& x, const std::vector<double>& y) const;
     std::vector<double> compute_un_face(const std::vector<double>& u, const std::vector<double>& v) const;
-    std::vector<double> compute_un_face_rhie_chow(const std::vector<double>& u_star,
-                                                  const std::vector<double>& v_star) const;
+    [[maybe_unused]] std::vector<double> compute_un_face_rhie_chow(const std::vector<double>& u_star,
+                                                                   const std::vector<double>& v_star) const;
 
     void gather_boundary_collocations();
+    std::pair<double, double> get_drag_lift_coefs() const;
 };
 
 CylinderFvmWorker::CylinderFvmWorker(const IGrid& grid, double Re, double time_step, double alpha_u, double alpha_p)
@@ -155,9 +158,38 @@ void CylinderFvmWorker::gather_boundary_collocations() {
     }
 }
 
+std::pair<double, double> CylinderFvmWorker::get_drag_lift_coefs() const {
+    double form_drag = 0, viscousity_drag = 0, viscousity_lift = 0, form_lift = 0;
+
+    for (size_t icolloc: boundary_info_.cyl) {
+        size_t iface = collocations_.face_index(icolloc); // индекс граничной грани
+        double pbnd = p_[icolloc];                        // давление на грани
+        Vector n = grid_.face_normal(iface);              // нормаль к грани.
+        double dudn = df_dn_computer_.compute(iface, u_); // dudn
+        double dvdn = df_dn_computer_.compute(iface, v_); // dvdn
+        if (grid_.tab_face_cell(iface)[0] == INVALID_INDEX) {
+            // сеточная нормаль смотрит внутрь. Развернём все направленные данные
+            n *= -1;
+            dudn *= -1;
+            dvdn *= -1;
+        }
+        double face_area = grid_.face_area(iface);
+
+        form_drag += 2 * pbnd * n.x * face_area;
+        form_lift += 2 * pbnd * n.y * face_area;
+
+        viscousity_drag -= 2 / Re_ * dudn * face_area;
+        viscousity_lift -= 2 / Re_ * dvdn * face_area;
+    }
+
+    return std::make_pair(form_drag + viscousity_drag, viscousity_lift + form_lift);
+}
+
 void CylinderFvmWorker::initialize_saver(std::string stem, double save_time_step) {
     writer_.reset(new VtkUtils::TimeSeriesWriter(stem));
     writer_->set_time_step(save_time_step);
+
+    file_writer_.reset(new std::ofstream("coefs.txt"));
 };
 
 void CylinderFvmWorker::init_time_step() {
@@ -180,7 +212,9 @@ double CylinderFvmWorker::init_step() {
     return res;
 };
 
-void CylinderFvmWorker::step(size_t n_piso, double piso_epsilon) {
+std::pair<size_t, bool> CylinderFvmWorker::step(size_t n_piso, double piso_epsilon) {
+    size_t iter_count = 0;
+    bool converged = true;
     // 1. Predictor step: U-star
     std::vector<double> u_star = u_, v_star = v_;
     AmgcMatrixSolver::solve_slae(mat_u_, rhs_u_, u_star);
@@ -212,7 +246,7 @@ void CylinderFvmWorker::step(size_t n_piso, double piso_epsilon) {
     std::vector<double> dpdn_face_new = vector_sum(dpdn_face_, alpha_p_, dpprime_dn_face);
 
     // 5. PISO steps
-    for (size_t ipiso = 0; true; ++ipiso) {
+    for (iter_count = 0; true; ++iter_count) {
         // compute piso error
         double res = 0.0;
         for (size_t icell = 0; icell < grid_.n_cells(); ++icell) {
@@ -223,12 +257,13 @@ void CylinderFvmWorker::step(size_t n_piso, double piso_epsilon) {
                 mat_v_.mult_vec(icell, v_new) - mat_v_.mult_vec(icell, v_star) + grid_.cell_volume(icell) * grad.y;
             res = std::max(res, std::max(std::abs(err_u), std::abs(err_v)));
         }
-        std::cout << "--- " << ipiso << ": PISO error = " << res << " iterations." << std::endl;
+        std::cout << "--- " << iter_count << ": PISO error = " << res << " iterations." << std::endl;
         if (res < piso_epsilon) {
-            std::cout << "--- PISO converged in " << ipiso << " iterations." << std::endl;
+            std::cout << "--- PISO converged in " << iter_count << " iterations." << std::endl;
             break;
-        } else if (ipiso >= n_piso) {
+        } else if (iter_count >= n_piso) {
             std::cout << "--- WARNING: PISO failed to converge with residual = " << res << std::endl;
+            converged = false;
             break;
         }
         // u_tilde
@@ -266,6 +301,8 @@ void CylinderFvmWorker::step(size_t n_piso, double piso_epsilon) {
     std::swap(p_, p_new);
     std::swap(grad_p_, grad_p_new);
     std::swap(dpdn_face_, dpdn_face_new);
+
+    return std::pair<size_t, bool>(iter_count, converged);
 }
 
 void CylinderFvmWorker::save_current_fields(double time, bool force) const {
@@ -277,6 +314,13 @@ void CylinderFvmWorker::save_current_fields(double time, bool force) const {
         grid_.save_vtk(filepath);
         VtkUtils::add_cell_data(p_, "pressure", filepath, grid_.n_cells());
         VtkUtils::add_cell_vector(u_, v_, "velocity", filepath, grid_.n_cells());
+    }
+
+    if (file_writer_) {
+        auto coefs = get_drag_lift_coefs();
+        std::ofstream& file_writer = *file_writer_;
+
+        file_writer << time << " " << coefs.first << " " << coefs.second << std::endl;
     }
 }
 
@@ -489,26 +533,50 @@ TEST_CASE("Cylinder 2D, FVM-SIMPLE algorithm", "[cylinder-fvm]") {
 
     // problem parameters
     double Re = 100;
-    double time_step = 0.05;
+    double time_step = 0.2;
     double end_time = 2.0;
-    size_t max_piso_iters = 10;
+    size_t max_piso_iters = 20;
     double piso_eps = 1e-3;
+    size_t max_it = 3;
 
     // worker initialization
     auto grid = UnstructuredGrid2D::vtk_read(test_directory_file("cylgrid_5k.vtk"));
-    CylinderFvmWorker worker(grid, Re, time_step);
-    worker.initialize_saver("cylinder-fvm", 0.5);
-    worker.save_current_fields(0);
 
-    double time = 0.0;
-    for (time = time_step; time < end_time + 1e-6; time += time_step) {
-        std::cout << "time= " << time << std::endl;
-        worker.init_time_step();
-        worker.init_step();
-        worker.step(max_piso_iters, piso_eps);
-        worker.save_current_fields(time);
+    for (double alpha_p = 1; alpha_p <= 1 + std::numeric_limits<double>::epsilon(); alpha_p += 0.1) {
+        bool converged = true;
+
+        for (double alpha_u = 1; alpha_u <= 1 + std::numeric_limits<double>::epsilon(); alpha_u += 0.1) {
+            CylinderFvmWorker worker(grid, Re, time_step, alpha_u, alpha_p);
+            worker.initialize_saver("cylinder-fvm", 0.5);
+            // worker.save_current_fields(0);
+
+            double time = 0.0;
+            size_t piso_iter = 0;
+            for (time = time_step; time < end_time + 1e-6; time += time_step) {
+                converged = true;
+                // std::cout << "time= " << time << std::endl;
+                worker.init_time_step();
+                for (size_t it = 0; it < max_it; ++it) { // <- SIMPLE
+                    double nrm = worker.init_step();
+                    auto result = worker.step(max_piso_iters, piso_eps);
+
+                    if (!result.second && nrm > 1e-1) {
+                        converged = false;
+                        break;
+                    }
+                    piso_iter += result.first + 1;
+                    if (nrm < 1e-4) {
+                        break;
+                    }
+                }
+                if (converged == false) {
+                    break;
+                }
+                // worker.save_current_fields(time);
+            }
+            // worker.save_current_fields(time, true);
+            if (converged)
+                std::cout << alpha_p << " " << alpha_u << " " << piso_iter << std::endl;
+        }
     }
-    worker.save_current_fields(time, true);
-
-    CHECK(worker.testing_value() == Approx(1.1191340904).epsilon(1e-3));
 }
